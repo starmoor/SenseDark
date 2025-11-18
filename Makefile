@@ -4,9 +4,11 @@ THEOS_PACKAGE_SCHEME = roothide
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = SenseDark
+TWEAK_NAME = SenseDark SenseDarkSettings
 SenseDark_FILES = Tweak.x
 SenseDark_CFLAGS = -fobjc-arc
+SenseDarkSettings_FILES = SenseDarkSettings.x
+SenseDarkSettings_CFLAGS = -fobjc-arc
 
 BUNDLE_NAME = SenseDarkPrefs
 SenseDarkPrefs_FILES = Prefs.m
@@ -21,6 +23,7 @@ include $(THEOS_MAKE_PATH)/bundle.mk
 # —— 打包前用 PATH 里的 ldid 强制重签全部 Mach-O（对齐 sms-keyword-filter 的做法）
 before-package::
 	ldid -S "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/SenseDark.dylib"
+	ldid -S "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/SenseDarkSettings.dylib"
 	ldid -S "$(THEOS_STAGING_DIR)/Library/PreferenceBundles/SenseDarkPrefs.bundle/SenseDarkPrefs"
 
 after-install::

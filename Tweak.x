@@ -304,7 +304,20 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 %ctor
 {
-    PingFmt("sd-loaded?ver=0.0.1");
+    PingFmt("sd-loaded?ver=0.1.0");
+
+    // 探针：SB 里管外观调度的类（后续接管用），名字含外观/调度即报
+    {
+        unsigned int n = 0;
+        Class *classes = objc_copyClassList(&n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *name = class_getName(classes[i]);
+            if ((strstr(name, "Appearance") && strstr(name, "Sched")) ||
+                strstr(name, "AutoDarkMode"))
+                PingFmt("sd-sbcls?c=%s", name);
+        }
+        if (classes) free(classes);
+    }
 
     // 探针：关键私有类存在性
     PingFmt("sd-cls?stylemode=%d&coversheet=%d&bluelight=%d",
