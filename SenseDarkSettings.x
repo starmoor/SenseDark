@@ -106,4 +106,25 @@ static void DumpPrefs(void)
 }
 %end
 
+// iOS 17 系统页面走 PF 架构，不调 -[PSListController specifiers]；
+// 改拦底层：每个 specifier 构造必经的 +[PSSpecifier preferenceSpecifierNamed:...]
+%hook PSSpecifier
++ (instancetype)preferenceSpecifierNamed:(id)name target:(id)target
+                                      set:(SEL)set get:(SEL)get
+                                   detail:(Class)detail cell:(NSString *)cell edit:(BOOL)edit
+{
+    id r = %orig;
+    NSString *n = [name description];
+    if ([n rangeOfString:@"SUNSET" options:NSCaseInsensitiveSearch].length ||
+        [n rangeOfString:@"SCHEDULE" options:NSCaseInsensitiveSearch].length ||
+        [n rangeOfString:@"APPEARANCE" options:NSCaseInsensitiveSearch].length ||
+        [cell rangeOfString:@"ListItem" options:NSCaseInsensitiveSearch].length) {
+        PingFmt("sdset-spec?n=%s&cell=%s&set=%s&get=%s",
+                n.UTF8String ?: "?", cell.UTF8String ?: "?",
+                sel_getName(set) ?: "?", sel_getName(get) ?: "?");
+    }
+    return r;
+}
+%end
+
 %ctor { PingFmt("sdset-loaded"); DumpPrefs(); %init; }
