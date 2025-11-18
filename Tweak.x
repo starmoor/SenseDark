@@ -22,6 +22,7 @@
 // 只注入 SpringBoard（SenseDark.plist）。
 
 #define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
+#define SD_DIAG 0         // 诊断开关：1=CFPreferences 日志+探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.nx.sensedark.plist";
 static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
@@ -40,8 +41,10 @@ static BOOL gPausedByManual; // 用户手动切过 → 暂停自动
 static BOOL gScreenOff;      // 灭屏 → 停传感器
 static BOOL gSwitching;      // 自己发起的切换（区分手动）
 
+#if SD_DIAG
 static long long gLastPingLux = -1;
 static int gLuxEventCount;
+#endif
 static int gPingSeq;
 
 // 防抖挂起状态：越限方向 + 首次满足时间；回到滞回区或方向反转即清
@@ -52,6 +55,7 @@ static NSTimeInterval gPendingSince;
 
 static void PingFmt(const char *fmt, ...)
 {
+    if (!SD_DIAG) return; // 常量分支，编译期消除；运行零开销
     char tag[256];
     va_list ap;
     va_start(ap, fmt);
@@ -268,12 +272,14 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
     if (s_EventGetType(event) != kSDHIDEventTypeALS) return;
     long long lux = s_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
 
+#if SD_DIAG
     // 探针流：变化 >=10 或每第 30 个事件回报一次（固定 key 复写，防 debug plist 无限膨胀）
     gLuxEventCount++;
     if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1) {
         gLastPingLux = lux;
         PingFmt("~lux=%lld", lux); // ~ 前缀=固定 key 复写模式
     }
+#endif
 
     if (!AmbientActive() || gPausedByManual || gScreenOff) return;
     Evaluate(lux);
@@ -355,7 +361,8 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
 
 %ctor
 {
-    PingFmt("sd-loaded?ver=0.1.0-12");
+#if SD_DIAG
+    PingFmt("sd-loaded?ver=0.1.0-14");
 
     // 探针：SB 里管外观调度的类（后续接管用），名字含外观/调度即报
     {
@@ -389,6 +396,8 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
                        dispatch_get_global_queue(0, 0), dumpDBS);
     }
 
+#endif // SD_DIAG（以上 ctor 探针全部可关）
+
     // 压制系统调度：SB 内 DBS 控制器经 set_styleMode: 下发的切换，环境光接管时拦截
     {
         Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
@@ -397,11 +406,13 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
         PingFmt("sd-supp-installed?has=%d", dbs != NULL);
     }
 
+#if SD_DIAG
     // 探针：关键私有类存在性
     PingFmt("sd-cls?stylemode=%d&coversheet=%d&bluelight=%d",
             objc_getClass("UISUserInterfaceStyleMode") != NULL,
             objc_getClass("CSCoverSheetViewController") != NULL,
             objc_getClass("CBBlueLightClient") != NULL);
+#endif
 
     LoadPrefs();
 

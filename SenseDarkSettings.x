@@ -10,6 +10,8 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 
+#define SD_DIAG 0 // 诊断开关：1=CFPreferences 日志（st- 前缀）+类表轮询全开；0=零开销
+
 // SenseDark Settings 侧正式功能（0.1.0-12）
 // 已实证（探针 v7）："选项"页 = DBSDeviceAppearanceScheduleController（PSListController 子类，
 //   push 页），specifiers 7 项：footer 组 / SCHEDULE_GROUP(radio,第1节) / 日落到日出(row0) /
@@ -38,6 +40,7 @@ static void LogFlush(void)
 
 static void Ping(const char *tag)
 {
+    if (!SD_DIAG) return; // 常量分支编译期消除；运行零开销
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gLogQ = dispatch_queue_create("nx.sensedark.log", DISPATCH_QUEUE_SERIAL);
@@ -368,6 +371,7 @@ static void HookDisplayController(void)
 
 #pragma mark - 类表轮询（诊断兜底：framework 懒加载后确认类在场）
 
+#if SD_DIAG
 static void DumpNewClasses(void)
 {
     static NSMutableSet<NSString *> *seen;
@@ -389,6 +393,7 @@ static void DumpNewClasses(void)
     }
     free(classes);
 }
+#endif // SD_DIAG
 
 // 页面控制器监控（顺带让 Logos 处理本文件，%ctor 才会被生成——
 // __attribute__((constructor)) 形态实测在 elleket/opainject 下不执行，原因未查）
@@ -404,6 +409,7 @@ static void DumpNewClasses(void)
 %end
 
 // ctor 入口双通道哨兵：裸 socket HTTP 直发一条（CFPreferences 之外的独立验证通道）
+#if SD_DIAG
 static void HttpBeacon(const char *tag)
 {
     char req[256];
@@ -423,15 +429,18 @@ static void HttpBeacon(const char *tag)
         free((void *)copy);
     });
 }
+#endif // SD_DIAG
 
 %ctor
 {
-    Ping("st-loaded?ver=13");
-    HttpBeacon("st13-ctor");
+#if SD_DIAG
+    Ping("st-loaded?ver=14");
+    HttpBeacon("st14-ctor");
+#endif
     HookScheduleController(); // 实测 Settings 启动时该类已在
     HookDisplayController();
 
-    // 懒加载兜底轮询（约 5 分钟自停）
+    // 懒加载兜底轮询（约 5 分钟自停；hook 装好后每 tick 只是两个静态卫兵返回）
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                      dispatch_get_global_queue(0, 0));
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW,
@@ -440,7 +449,6 @@ static void HttpBeacon(const char *tag)
     dispatch_source_set_event_handler(timer, ^{
         HookScheduleController();
         HookDisplayController();
-        DumpNewClasses();
         if (++ticks > 200) dispatch_suspend(timer);
     });
     dispatch_resume(timer);
