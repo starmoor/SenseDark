@@ -1,0 +1,341 @@
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <dlfcn.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+
+// SenseDark：环境光 → 系统深浅色自动切换（DarkModeBuddy 的 iOS 版）
+// 机制参考 skittyblock/LightsOut(GPLv3)，实现全部重写：
+//   - ALS 订阅：IOHIDEventSystemClient 匹配 PrimaryUsagePage 0xff00 / PrimaryUsage 4，
+//     设 ReportInterval(µs) 后事件回调里取 lux；符号全部 dlsym，不链私有 tbd
+//   - 切换：UIKit 私有类 UISUserInterfaceStyleMode setModeValue:(1=浅 2=深)
+//   - 滞回：lux >= upLux 切浅、lux <= downLux 切深（upLux > downLux，防临界抖动）
+//   - 手动切换（CC/设置）→ 暂停自动，解锁恢复；锁屏/灭屏 → 停传感器，解锁恢复
+// 只注入 SpringBoard（SenseDark.plist）。
+
+#define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
+
+static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.nx.sensedark.plist";
+static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
+
+#pragma mark - 状态
+
+static BOOL gEnabled = YES;
+static int gUpLux = 50;   // >= upLux 切浅
+static int gDownLux = 40; // <= downLux 切深
+static int gInterval = 3; // 秒
+static BOOL gPauseOnManual = YES;
+
+static BOOL gPausedByManual; // 用户手动切过 → 暂停自动
+static BOOL gScreenOff;      // 灭屏 → 停传感器
+static BOOL gSwitching;      // 自己发起的切换（区分手动）
+
+static long long gLastPingLux = -1;
+static int gLuxEventCount;
+
+#pragma mark - 诊断 ping（oslog 不落盘，裸 socket GET 到 Mac，监听端 python3 -m http.server 8080）
+
+static void PingFmt(const char *fmt, ...)
+{
+    char tag[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tag, sizeof(tag), fmt, ap);
+    va_end(ap);
+
+    char req[384];
+    snprintf(req, sizeof(req), "GET /%s?pid=%d HTTP/1.0\r\nHost: 192.168.2.22\r\n\r\n",
+             tag, getpid());
+    const char *reqCopy = strdup(req); // block 不能捕获栈数组
+
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) { free((void *)reqCopy); return; }
+        struct sockaddr_in addr = {0};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(8080);
+        inet_pton(AF_INET, "192.168.2.22", &addr.sin_addr);
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+            write(fd, reqCopy, strlen(reqCopy));
+        close(fd);
+        free((void *)reqCopy);
+    });
+}
+
+#pragma mark - IOHID（dlsym，值取自 Apple IOHIDEventTypes.h：type 12=ALS，Level 字段=12<<16）
+
+#define kSDHIDEventTypeALS 12
+#define kSDHIDEventFieldALSLevel (12 << 16)
+
+typedef void (*SDHIDEventCallback)(void *target, void *refcon, void *queue, void *event);
+
+static void *(*s_ClientCreate)(CFAllocatorRef);
+static int (*s_ClientSetMatching)(void *, CFDictionaryRef);
+static CFArrayRef (*s_ClientCopyServices)(void *);
+static int (*s_ServiceSetProperty)(void *, CFStringRef, CFTypeRef);
+static int (*s_ClientSchedule)(void *, CFRunLoopRef, CFStringRef);
+static int (*s_ClientRegisterCallback)(void *, SDHIDEventCallback, void *, void *);
+static int (*s_ClientUnregisterCallback)(void *);
+static int (*s_ClientUnschedule)(void *, CFRunLoopRef, CFStringRef);
+static uint32_t (*s_EventGetType)(void *);
+static long long (*s_EventGetIntegerValue)(void *, int32_t);
+
+static void *gClient;
+static CFRunLoopRef gRunLoop;
+static BOOL gSensorRunning;
+
+static void ALSEventCallback(void *target, void *refcon, void *queue, void *event);
+
+static BOOL HIDResolveSyms(void)
+{
+    s_ClientCreate = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
+    s_ClientSetMatching = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientSetMatching");
+    s_ClientCopyServices = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCopyServices");
+    s_ServiceSetProperty = dlsym(RTLD_DEFAULT, "IOHIDServiceClientSetProperty");
+    s_ClientSchedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientScheduleWithRunLoop");
+    s_ClientRegisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientRegisterEventCallback");
+    s_ClientUnregisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnregisterEventCallback");
+    s_ClientUnschedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnscheduleWithRunLoop");
+    s_EventGetType = dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
+    s_EventGetIntegerValue = dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+
+    BOOL ok = s_ClientCreate && s_ClientSetMatching && s_ClientCopyServices &&
+              s_ServiceSetProperty && s_ClientSchedule && s_ClientRegisterCallback &&
+              s_EventGetType && s_EventGetIntegerValue;
+    if (!ok) PingFmt("sd-hidsyms?create=%d", s_ClientCreate != NULL);
+    return ok;
+}
+
+static void SensorStop(void)
+{
+    if (!gClient || !gSensorRunning) return;
+    if (s_ClientUnregisterCallback) s_ClientUnregisterCallback(gClient);
+    if (s_ClientUnschedule) s_ClientUnschedule(gClient, gRunLoop, kCFRunLoopDefaultMode);
+    gSensorRunning = NO;
+}
+
+// 建 client → 按 usage 匹配 ALS → 设采样间隔 → 挂主 runloop 收事件
+static void SensorStart(void)
+{
+    if (!HIDResolveSyms()) return;
+
+    if (!gClient) {
+        gClient = s_ClientCreate(kCFAllocatorDefault);
+        if (!gClient) { PingFmt("sd-client-create-fail"); return; }
+
+        int page = 0xff00, usage = 4; // Apple vendor-defined page / ALS
+        CFNumberRef vals[2];
+        CFStringRef keys[2];
+        vals[0] = CFNumberCreate(NULL, kCFNumberSInt32Type, &page);
+        vals[1] = CFNumberCreate(NULL, kCFNumberSInt32Type, &usage);
+        keys[0] = CFStringCreateWithCString(NULL, "PrimaryUsagePage", kCFStringEncodingUTF8);
+        keys[1] = CFStringCreateWithCString(NULL, "PrimaryUsage", kCFStringEncodingUTF8);
+        CFDictionaryRef match = CFDictionaryCreate(NULL, (const void **)keys, (const void **)vals,
+                                                   2, &kCFTypeDictionaryKeyCallBacks,
+                                                   &kCFTypeDictionaryValueCallBacks);
+        s_ClientSetMatching(gClient, match);
+        CFRelease(match);
+        CFRelease(vals[0]); CFRelease(vals[1]);
+        CFRelease(keys[0]); CFRelease(keys[1]);
+    }
+
+    CFArrayRef svcs = s_ClientCopyServices(gClient);
+    long n = svcs ? CFArrayGetCount(svcs) : -1;
+    PingFmt("sd-alssvcs?n=%ld", n);
+    if (n <= 0) return;
+
+    int ri = gInterval * 1000000; // ReportInterval 单位 µs
+    CFNumberRef interval = CFNumberCreate(NULL, kCFNumberIntType, &ri);
+    s_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, 0), CFSTR("ReportInterval"), interval);
+    CFRelease(interval);
+    CFRelease(svcs);
+
+    gRunLoop = CFRunLoopGetMain();
+    s_ClientSchedule(gClient, gRunLoop, kCFRunLoopDefaultMode);
+    s_ClientRegisterCallback(gClient, ALSEventCallback, NULL, NULL);
+    gSensorRunning = YES;
+}
+
+static void SensorRestart(void) { SensorStop(); SensorStart(); }
+
+static void LoadPrefs(void)
+{
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
+    gEnabled = [p[@"enabled"] ?: @YES boolValue];
+    gUpLux = [p[@"upLux"] ?: @50 intValue];
+    gDownLux = [p[@"downLux"] ?: @40 intValue];
+    gInterval = [p[@"interval"] ?: @3 intValue];
+    gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
+    if (gDownLux >= gUpLux) gDownLux = gUpLux - 5; // 保底滞回，防抖动
+}
+
+#pragma mark - 切换
+
+static BOOL IsDarkNow(void)
+{
+    return [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
+static BOOL SetStyle(long long mode) // 1=浅 2=深；返回是否成功发起
+{
+    Class c = objc_getClass("UISUserInterfaceStyleMode");
+    if (!c) { PingFmt("sd-nostyleclass"); return NO; }
+    if (![c instancesRespondToSelector:@selector(setModeValue:)]) {
+        PingFmt("sd-nomodevalue"); return NO;
+    }
+    id m = [[c alloc] init];
+    gSwitching = YES;
+    ((void (*)(id, SEL, long long))objc_msgSend)(m, @selector(setModeValue:), mode);
+    gSwitching = NO;
+    return YES;
+}
+
+static void Evaluate(long long lux)
+{
+    BOOL dark = IsDarkNow();
+    if (lux >= gUpLux && dark) {
+        PingFmt("sd-tolight?lux=%lld", lux);
+        SetStyle(1);
+    } else if (lux <= gDownLux && !dark) {
+        PingFmt("sd-todark?lux=%lld", lux);
+        SetStyle(2);
+    }
+}
+
+// 事件回调（挂在主 runloop，可直接碰 UIKit）
+static void ALSEventCallback(void *target, void *refcon, void *queue, void *event) // NOLINT
+{
+    if (s_EventGetType(event) != kSDHIDEventTypeALS) return;
+    long long lux = s_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
+
+    // 探针流：变化 >=10 或每第 30 个事件回报一次
+    gLuxEventCount++;
+    if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1) {
+        gLastPingLux = lux;
+        PingFmt("sd-lux?v=%lld", lux);
+    }
+
+    if (!gEnabled || gPausedByManual || gScreenOff) return;
+    Evaluate(lux);
+}
+
+#pragma mark - 通知
+
+static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                             const void *obj, CFDictionaryRef ui)
+{
+    int oldInterval = gInterval;
+    BOOL oldEnabled = gEnabled;
+    LoadPrefs();
+    if (gInterval != oldInterval && gSensorRunning) SensorRestart();
+    if (gEnabled != oldEnabled) {
+        if (gEnabled && !gScreenOff) SensorStart();
+        else if (!gEnabled) SensorStop();
+    }
+    PingFmt("sd-prefs-reloaded?enabled=%d", gEnabled);
+}
+
+// com.apple.iokit.hid.displayStatus 灭/亮都会发，无 payload；
+// 统一按"灭屏"处理停采样，解锁时恢复（LightsOut 同款行为）
+static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                        const void *obj, CFDictionaryRef ui)
+{
+    gScreenOff = YES;
+    SensorStop();
+    PingFmt("sd-display-note-stop");
+}
+
+#pragma mark - hooks
+
+// 用户的 CC/设置手动切换也会走这里（走不到就只是手动暂停失效，自动不受影响）
+%hook UISUserInterfaceStyleMode
+- (void)setModeValue:(long long)value
+{
+    %orig;
+    if (gSwitching) gSwitching = NO;
+    else if (gPauseOnManual && gEnabled && !gPausedByManual) {
+        gPausedByManual = YES;
+        PingFmt("sd-manual-pause?set=%lld", value);
+    }
+}
+%end
+
+// 解锁：清手动暂停 + 恢复采样（iOS17 若改名，表现为灭屏后不恢复，探针可见再修）
+%hook CSCoverSheetViewController
+- (void)setAuthenticated:(BOOL)authenticated
+{
+    %orig;
+    if (authenticated && (gPausedByManual || gScreenOff)) {
+        gPausedByManual = NO;
+        gScreenOff = NO;
+        if (gEnabled) SensorRestart();
+        PingFmt("sd-resume");
+    }
+}
+%end
+
+#pragma mark - 启动
+
+%ctor
+{
+    PingFmt("sd-loaded?ver=0.0.1");
+
+    // 探针：关键私有类存在性
+    PingFmt("sd-cls?stylemode=%d&coversheet=%d&bluelight=%d",
+            objc_getClass("UISUserInterfaceStyleMode") != NULL,
+            objc_getClass("CSCoverSheetViewController") != NULL,
+            objc_getClass("CBBlueLightClient") != NULL);
+
+    LoadPrefs();
+
+    CFNotificationCenterRef dc = CFNotificationCenterGetDarwinNotifyCenter();
+    CFNotificationCenterAddObserver(dc, NULL, PrefsChangedNote,
+                                     (CFStringRef)kPrefsChanged, NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(dc, NULL, DisplayNote,
+                                     CFSTR("com.apple.iokit.hid.displayStatus"), NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+
+    // 类可能不存在（iOS17 改名）：显式传类，缺了只跳过该 hook 不炸 %init
+    %init(UISUserInterfaceStyleMode = NSClassFromString(@"UISUserInterfaceStyleMode"),
+          CSCoverSheetViewController = NSClassFromString(@"CSCoverSheetViewController"));
+
+    // roothide：dpkg 装不进 trustcache（Sileo 才注册），借 libjailbreak 导出 API 自注册；
+    // 目录级注册顺便覆盖本 tweak + prefs 副本，respring 后由 SB 引导注入恢复全机
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        void *h = dlopen("/basebin/libjailbreak.dylib", RTLD_NOW);
+        if (!h) return;
+        int (*add_file)(const char *) = dlsym(h, "jb_trustcache_add_file");
+        int (*add_dir)(const char *) = dlsym(h, "jb_trustcache_add_directory");
+        if (!add_file || !add_dir) return;
+        add_file("/usr/lib/TweakInject/SenseDark.dylib");
+        add_dir("/usr/lib/TweakInject");
+        add_dir("/Library/PreferenceBundles");
+    });
+
+    if (gEnabled) SensorStart();
+
+#if SD_PROBE_SWITCH
+    // 首轮上机验证：12s 后自动翻转一次系统外观，2s 后回报是否真的切过去
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        if (!objc_getClass("UISUserInterfaceStyleMode")) return;
+        BOOL wasDark = IsDarkNow();
+        PingFmt("sd-testswitch?wasdark=%d", wasDark);
+        if (SetStyle(wasDark ? 1 : 2)) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{
+                PingFmt("sd-testswitch-result?wasdark=%d&nowdark=%d", wasDark, IsDarkNow());
+            });
+        }
+    });
+#endif
+}
+
+%dtor { SensorStop(); }
