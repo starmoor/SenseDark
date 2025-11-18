@@ -4,16 +4,14 @@
 <dict>
 	<key>entry</key>
 	<dict>
-		<key>bundle</key>
-		<string>SenseDarkPrefs</string>
 		<key>cell</key>
 		<string>PSLinkCell</string>
-		<key>detail</key>
-		<string>SenseDarkPrefsListController</string>
-		<key>isController</key>
-		<true/>
 		<key>label</key>
 		<string>SenseDark</string>
+		<key>bundle</key>
+		<string>SenseDarkPrefs</string>
+		<key>isController</key>
+		<true/>
 	</dict>
 </dict>
 </plist>

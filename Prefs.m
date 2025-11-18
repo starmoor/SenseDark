@@ -1,10 +1,13 @@
 #import <Foundation/Foundation.h>
-#import <Preferences/Preferences.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+
+// 面板模式对齐 sf3mod（本机实证可用）：entry 不带 detail，bundle 由 NSPrincipalClass 指定；
+// specifiers 走 bundle 内 plist 资源（SenseDark.plist），不程序化拼 PSSpecifier
 
 // 加载验证信号：裸 socket 直发 HTTP GET（绕开 ATS），Settings 沙盒写不了文件
 static void Ping(const char *tag)
@@ -26,15 +29,21 @@ static void Ping(const char *tag)
     });
 }
 
-static NSString *const kDomain = @"com.nx.sensedark";
-static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
+// 私有框架接口自声明（SDK 只有 tbd 无头文件；签名与 Preferences.framework 实装一致）
+@interface PSListController : UIViewController {
+@protected
+    NSArray *_specifiers;
+}
+- (NSArray *)specifiers;
+- (void)setSpecifiers:(NSArray *)specifiers;
+- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (void)reloadSpecifiers;
+@end
 
 @interface SenseDarkPrefsListController : PSListController
 @end
 
-@implementation SenseDarkPrefsListController {
-    NSArray *_mySpecifiers;
-}
+@implementation SenseDarkPrefsListController
 
 + (void)load { Ping("sdprefs-loaded"); }
 
@@ -44,89 +53,33 @@ static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
     return [super init];
 }
 
-// 写完立即广播，SpringBoard 侧热更新阈值/间隔
-// （setPreferenceValue:forSpecifier: 是 PSListController 私有实现，头文件没声明，
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = @"SenseDark";
+    Ping("sdprefs-viewdidload");
+}
+
+// libprefs 写入后广播，SpringBoard 侧热更新
+// （setPreferenceValue:forSpecifier: 是 PSListController 私有实装，头文件没声明，
 //   直接 super 调编译不过，取 IMP 调父类实现避免递归）
-- (void)setPreferenceValue:(id)value forSpecifier:(PSSpecifier *)specifier
+- (void)setPreferenceValue:(id)value forSpecifier:(id)specifier
 {
     IMP imp = class_getMethodImplementation([PSListController class],
                                             @selector(setPreferenceValue:forSpecifier:));
     if (imp) ((void (*)(id, SEL, id, id))imp)(self, @selector(setPreferenceValue:forSpecifier:),
                                               value, specifier);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         (CFStringRef)kPrefsChanged, NULL, NULL, TRUE);
-}
-
-- (PSSpecifier *)switchSpec:(NSString *)name key:(NSString *)key def:(BOOL)def
-{
-    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
-                                                    target:self
-                                                       set:@selector(setPreferenceValue:forSpecifier:)
-                                                       get:@selector(readPreferenceValue:)
-                                                    detail:nil
-                                                       cell:PSSwitchCell
-                                                      edit:nil];
-    [s setProperty:kDomain forKey:@"defaults"];
-    [s setProperty:key forKey:@"key"];
-    [s setProperty:@(def) forKey:@"default"];
-    return s;
-}
-
-- (PSSpecifier *)sliderSpec:(NSString *)name key:(NSString *)key def:(int)def min:(int)min max:(int)max
-{
-    PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
-                                                    target:self
-                                                       set:@selector(setPreferenceValue:forSpecifier:)
-                                                       get:@selector(readPreferenceValue:)
-                                                    detail:nil
-                                                    cell:PSSliderCell
-                                                      edit:nil];
-    [s setProperty:kDomain forKey:@"defaults"];
-    [s setProperty:key forKey:@"key"];
-    [s setProperty:@(def) forKey:@"default"];
-    [s setProperty:@(min) forKey:@"min"];
-    [s setProperty:@(max) forKey:@"max"];
-    [s setProperty:@YES forKey:@"showValue"];
-    return s;
-}
-
-- (PSSpecifier *)groupSpec:(NSString *)label
-{
-    PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:nil
-                                                    target:nil
-                                                       set:nil
-                                                       get:nil
-                                                    detail:nil
-                                                    cell:PSGroupCell
-                                                      edit:nil];
-    [g setProperty:label forKey:@"label"];
-    return g;
+                                         CFSTR("com.nx.sensedark.prefschanged"), NULL, NULL, TRUE);
 }
 
 - (NSArray *)specifiers
 {
-    Ping(_mySpecifiers ? "sdprefs-specs-cached" : "sdprefs-specs-building");
-    if (!_mySpecifiers) {
-        NSMutableArray *specs = [NSMutableArray array];
-
-        [specs addObject:[self groupSpec:@"环境光自动切换深浅色（需 Settings 已注入，见 README）"]];
-        [specs addObject:[self switchSpec:@"启用" key:@"enabled" def:YES]];
-
-        [specs addObject:[self groupSpec:@"阈值（lux，变亮阈值应大于变暗阈值，中间为滞回区防抖动）"]];
-        [specs addObject:[self sliderSpec:@"变亮 ≥ 切浅色" key:@"upLux" def:50 min:0 max:300]];
-        [specs addObject:[self sliderSpec:@"变暗 ≤ 切深色" key:@"downLux" def:40 min:0 max:300]];
-
-        [specs addObject:[self groupSpec:@"时序（防抖=越限后持续满足才切换；采样间隔=传感器读取频率）"]];
-        [specs addObject:[self sliderSpec:@"切换防抖（秒，0=立即）" key:@"switchDelay" def:2 min:0 max:30]];
-        [specs addObject:[self sliderSpec:@"采样间隔（秒）" key:@"interval" def:3 min:1 max:30]];
-
-        [specs addObject:[self groupSpec:@"行为"]];
-        [specs addObject:[self switchSpec:@"手动切换后暂停（解锁恢复自动）" key:@"pauseOnManual" def:YES]];
-
-        _mySpecifiers = specs;
-        Ping(specs.count ? "sdprefs-specs-ok" : "sdprefs-specs-zero");
+    if (!_specifiers) {
+        _specifiers = [self loadSpecifiersFromPlistName:@"SenseDark" target:self];
+        Ping(_specifiers.count ? "sdprefs-specs-ok" : "sdprefs-specs-zero");
     }
-    return _mySpecifiers;
+    return _specifiers;
 }
 
 @end
