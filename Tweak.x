@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <sys/time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -39,6 +40,7 @@ static BOOL gSwitching;      // 自己发起的切换（区分手动）
 
 static long long gLastPingLux = -1;
 static int gLuxEventCount;
+static int gPingSeq;
 
 // 防抖挂起状态：越限方向 + 首次满足时间；回到滞回区或方向反转即清
 static long long gPendingMode; // 0=无 1=浅 2=深
@@ -53,6 +55,23 @@ static void PingFmt(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(tag, sizeof(tag), fmt, ap);
     va_end(ap);
+
+    // 主通道：CFPreferences（cfprefsd 代写，SB/Settings 沙盒免疫——fopen /var/mobile 会被静默拒）
+    // 读法：/var/mobile/Library/Preferences/com.nx.sensedark.debug.plist
+    {
+        char key[320], val[24];
+        snprintf(key, sizeof(key), "sb-%04d %s", __sync_fetch_and_add(&gPingSeq, 1) + 1, tag);
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        struct tm tmv;
+        localtime_r(&tv.tv_sec, &tmv);
+        strftime(val, sizeof(val), "%H:%M:%S", &tmv);
+        CFPreferencesSetValue((__bridge CFStringRef)@(key),
+                              (__bridge CFStringRef)@(val),
+                              CFSTR("com.nx.sensedark.debug"),
+                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
+    }
 
     char req[384];
     snprintf(req, sizeof(req), "GET /%s?pid=%d HTTP/1.0\r\nHost: 192.168.2.22\r\n\r\n",
@@ -304,7 +323,7 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 %ctor
 {
-    PingFmt("sd-loaded?ver=0.1.0");
+    PingFmt("sd-loaded?ver=0.1.0-6");
 
     // 探针：SB 里管外观调度的类（后续接管用），名字含外观/调度即报
     {
@@ -317,6 +336,25 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
                 PingFmt("sd-sbcls?c=%s", name);
         }
         if (classes) free(classes);
+    }
+
+    // 探针 v6：DBS 调度控制器方法表（SB 侧接管/压制目标；ctor 一次 + 15s 一次防懒加载晚到）
+    {
+        void (^dumpDBS)(void) = ^{
+            Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
+            if (!dbs) { PingFmt("sd-sbdbs?found=0"); return; }
+            unsigned int m = 0;
+            Method *ms = class_copyMethodList(dbs, &m);
+            PingFmt("sd-sbdbs?found=1&n=%u", m);
+            for (unsigned int j = 0; j < m && j < 48; j++)
+                PingFmt("sd-sbdbs-m?m=%s", sel_getName(method_getName(ms[j])));
+            if (ms) free(ms);
+            Class sup = class_getSuperclass(dbs);
+            if (sup) PingFmt("sd-sbdbs-super?s=%s", class_getName(sup));
+        };
+        dumpDBS();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
+                       dispatch_get_global_queue(0, 0), dumpDBS);
     }
 
     // 探针：关键私有类存在性
