@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <substrate.h>
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ static int gDownLux = 40; // <= downLux 切深
 static int gInterval = 3; // 采样间隔，秒
 static int gSwitchDelay = 2; // 切换防抖：越限后持续满足该秒数才切（0=立即）
 static BOOL gPauseOnManual = YES;
+static int gScheduleMode = 0; // 0=未选(按面板开关走) 1=日落 2=自定义 3=环境光（选项页第三项写入）
 
 static BOOL gPausedByManual; // 用户手动切过 → 暂停自动
 static BOOL gScreenOff;      // 灭屏 → 停传感器
@@ -60,13 +62,19 @@ static void PingFmt(const char *fmt, ...)
     // 读法：/var/mobile/Library/Preferences/com.nx.sensedark.debug.plist
     {
         char key[320], val[24];
-        snprintf(key, sizeof(key), "sb-%04d %s", __sync_fetch_and_add(&gPingSeq, 1) + 1, tag);
+        const char *k;
+        if (tag[0] == '~') {
+            k = tag; // '~' 前缀=固定 key 复写（高频流式值防膨胀）
+        } else {
+            snprintf(key, sizeof(key), "sb-%04d %s", __sync_fetch_and_add(&gPingSeq, 1) + 1, tag);
+            k = key;
+        }
         struct timeval tv;
         gettimeofday(&tv, NULL);
         struct tm tmv;
         localtime_r(&tv.tv_sec, &tmv);
         strftime(val, sizeof(val), "%H:%M:%S", &tmv);
-        CFPreferencesSetValue((__bridge CFStringRef)@(key),
+        CFPreferencesSetValue((__bridge CFStringRef)@(k),
                               (__bridge CFStringRef)@(val),
                               CFSTR("com.nx.sensedark.debug"),
                               kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
@@ -197,8 +205,16 @@ static void LoadPrefs(void)
     gInterval = [p[@"interval"] ?: @3 intValue];
     gSwitchDelay = [p[@"switchDelay"] ?: @2 intValue];
     gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
+    gScheduleMode = [p[@"scheduleMode"] ?: @0 intValue];
     if (gDownLux >= gUpLux) gDownLux = gUpLux - 5; // 保底滞回，防抖动
     gPendingMode = 0;
+}
+
+// 环境光调度是否在场：面板开关=总闸；选项页选了系统调度（1/2）就退场，选环境光（3）接管，
+// 从没进过选项页（0）保持旧行为（纯面板开关语义）
+static BOOL AmbientActive(void)
+{
+    return gEnabled && gScheduleMode != 1 && gScheduleMode != 2;
 }
 
 #pragma mark - 切换
@@ -252,14 +268,14 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
     if (s_EventGetType(event) != kSDHIDEventTypeALS) return;
     long long lux = s_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
 
-    // 探针流：变化 >=10 或每第 30 个事件回报一次
+    // 探针流：变化 >=10 或每第 30 个事件回报一次（固定 key 复写，防 debug plist 无限膨胀）
     gLuxEventCount++;
     if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1) {
         gLastPingLux = lux;
-        PingFmt("sd-lux?v=%lld", lux);
+        PingFmt("~lux=%lld", lux); // ~ 前缀=固定 key 复写模式
     }
 
-    if (!gEnabled || gPausedByManual || gScreenOff) return;
+    if (!AmbientActive() || gPausedByManual || gScreenOff) return;
     Evaluate(lux);
 }
 
@@ -276,7 +292,7 @@ static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
         if (gEnabled && !gScreenOff) SensorStart();
         else if (!gEnabled) SensorStop();
     }
-    PingFmt("sd-prefs-reloaded?enabled=%d", gEnabled);
+    PingFmt("sd-prefs-reloaded?enabled=%d&mode=%d", gEnabled, gScheduleMode);
 }
 
 // com.apple.iokit.hid.displayStatus 灭/亮都会发，无 payload；
@@ -292,18 +308,34 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 #pragma mark - hooks
 
-// 用户的 CC/设置手动切换也会走这里（走不到就只是手动暂停失效，自动不受影响）
+// 用户的 CC/设置手动切换也会走这里。环境光接管（scheduleMode==3）期间，
+// 系统日落/时段调度的翻转也走这里——不当"手动"处理（不暂停），交给 Evaluate 拉回
 %hook UISUserInterfaceStyleMode
 - (void)setModeValue:(long long)value
 {
     %orig;
     if (gSwitching) gSwitching = NO;
+    else if (gScheduleMode == 3 && gEnabled) {
+        PingFmt("sd-ext-switch?set=%lld", value); // 环境光接管中：外部翻转（系统调度等），记录不暂停
+    }
     else if (gPauseOnManual && gEnabled && !gPausedByManual) {
         gPausedByManual = YES;
         PingFmt("sd-manual-pause?set=%lld", value);
     }
 }
 %end
+
+// 压制系统调度器：SB 内的 DBSDeviceAppearanceScheduleController 若经 set_styleMode: 下发切换，
+// 环境光接管时跳过（探针记录它是否真的被调）
+static IMP o_dbsSetStyle;
+static void H_DBSSetStyle(id self, SEL _cmd, id mode)
+{
+    if (gScheduleMode == 3 && gEnabled) {
+        PingFmt("sd-supp-style?cls=%s", mode ? object_getClassName(mode) : "nil");
+        return;
+    }
+    ((void (*)(id, SEL, id))o_dbsSetStyle)(self, _cmd, mode);
+}
 
 // 解锁：清手动暂停 + 恢复采样（iOS17 若改名，表现为灭屏后不恢复，探针可见再修）
 %hook CSCoverSheetViewController
@@ -323,7 +355,7 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 %ctor
 {
-    PingFmt("sd-loaded?ver=0.1.0-6");
+    PingFmt("sd-loaded?ver=0.1.0-12");
 
     // 探针：SB 里管外观调度的类（后续接管用），名字含外观/调度即报
     {
@@ -355,6 +387,14 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
         dumpDBS();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
                        dispatch_get_global_queue(0, 0), dumpDBS);
+    }
+
+    // 压制系统调度：SB 内 DBS 控制器经 set_styleMode: 下发的切换，环境光接管时拦截
+    {
+        Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
+        if (dbs && class_getInstanceMethod(dbs, @selector(set_styleMode:)))
+            MSHookMessageEx(dbs, @selector(set_styleMode:), (IMP)H_DBSSetStyle, &o_dbsSetStyle);
+        PingFmt("sd-supp-installed?has=%d", dbs != NULL);
     }
 
     // 探针：关键私有类存在性
