@@ -115,6 +115,9 @@ static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
         [specs addObject:[self groupSpec:@"阈值（lux，变亮阈值应大于变暗阈值，中间为滞回区防抖动）"]];
         [specs addObject:[self sliderSpec:@"变亮 ≥ 切浅色" key:@"upLux" def:50 min:0 max:300]];
         [specs addObject:[self sliderSpec:@"变暗 ≤ 切深色" key:@"downLux" def:40 min:0 max:300]];
+
+        [specs addObject:[self groupSpec:@"时序（防抖=越限后持续满足才切换；采样间隔=传感器读取频率）"]];
+        [specs addObject:[self sliderSpec:@"切换防抖（秒，0=立即）" key:@"switchDelay" def:2 min:0 max:30]];
         [specs addObject:[self sliderSpec:@"采样间隔（秒）" key:@"interval" def:3 min:1 max:30]];
 
         [specs addObject:[self groupSpec:@"行为"]];

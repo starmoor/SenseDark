@@ -29,7 +29,8 @@ static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
 static BOOL gEnabled = YES;
 static int gUpLux = 50;   // >= upLux 切浅
 static int gDownLux = 40; // <= downLux 切深
-static int gInterval = 3; // 秒
+static int gInterval = 3; // 采样间隔，秒
+static int gSwitchDelay = 2; // 切换防抖：越限后持续满足该秒数才切（0=立即）
 static BOOL gPauseOnManual = YES;
 
 static BOOL gPausedByManual; // 用户手动切过 → 暂停自动
@@ -38,6 +39,10 @@ static BOOL gSwitching;      // 自己发起的切换（区分手动）
 
 static long long gLastPingLux = -1;
 static int gLuxEventCount;
+
+// 防抖挂起状态：越限方向 + 首次满足时间；回到滞回区或方向反转即清
+static long long gPendingMode; // 0=无 1=浅 2=深
+static NSTimeInterval gPendingSince;
 
 #pragma mark - 诊断 ping（oslog 不落盘，裸 socket GET 到 Mac，监听端 python3 -m http.server 8080）
 
@@ -171,8 +176,10 @@ static void LoadPrefs(void)
     gUpLux = [p[@"upLux"] ?: @50 intValue];
     gDownLux = [p[@"downLux"] ?: @40 intValue];
     gInterval = [p[@"interval"] ?: @3 intValue];
+    gSwitchDelay = [p[@"switchDelay"] ?: @2 intValue];
     gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
     if (gDownLux >= gUpLux) gDownLux = gUpLux - 5; // 保底滞回，防抖动
+    gPendingMode = 0;
 }
 
 #pragma mark - 切换
@@ -196,15 +203,27 @@ static BOOL SetStyle(long long mode) // 1=浅 2=深；返回是否成功发起
     return YES;
 }
 
+// 越限 → 挂起计时；持续满足 gSwitchDelay 秒才切；回滞回区/反向越限即清
 static void Evaluate(long long lux)
 {
     BOOL dark = IsDarkNow();
-    if (lux >= gUpLux && dark) {
-        PingFmt("sd-tolight?lux=%lld", lux);
-        SetStyle(1);
-    } else if (lux <= gDownLux && !dark) {
-        PingFmt("sd-todark?lux=%lld", lux);
-        SetStyle(2);
+    long long want = 0;
+    if (lux >= gUpLux && dark) want = 1;
+    else if (lux <= gDownLux && !dark) want = 2;
+
+    if (want == 0) { gPendingMode = 0; return; }
+
+    if (gPendingMode != want) {
+        gPendingMode = want;
+        gPendingSince = [NSDate timeIntervalSinceReferenceDate];
+        return;
+    }
+
+    if (gSwitchDelay <= 0 ||
+        [NSDate timeIntervalSinceReferenceDate] - gPendingSince >= gSwitchDelay) {
+        PingFmt(want == 1 ? "sd-tolight?lux=%lld" : "sd-todark?lux=%lld", lux);
+        gPendingMode = 0;
+        SetStyle(want);
     }
 }
 
@@ -247,6 +266,7 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
                         const void *obj, CFDictionaryRef ui)
 {
     gScreenOff = YES;
+    gPendingMode = 0;
     SensorStop();
     PingFmt("sd-display-note-stop");
 }
