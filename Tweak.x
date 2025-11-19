@@ -22,7 +22,7 @@
 // 只注入 SpringBoard（SenseDark.plist）。
 
 #define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
-#define SD_DIAG 0         // 诊断开关：1=CFPreferences 日志+探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
+#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.nx.sensedark.plist";
 static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
@@ -36,6 +36,7 @@ static int gInterval = 3; // 采样间隔，秒
 static int gSwitchDelay = 2; // 切换防抖：越限后持续满足该秒数才切（0=立即）
 static BOOL gPauseOnManual = YES;
 static int gScheduleMode = 0; // 0=未选(按面板开关走) 1=日落 2=自定义 3=环境光（选项页第三项写入）
+static int gAutomaticOn = 0;  // 系统显示与亮度页"自动"开关镜像（Settings 侧写入）
 
 static BOOL gPausedByManual; // 用户手动切过 → 暂停自动
 static BOOL gScreenOff;      // 灭屏 → 停传感器
@@ -64,6 +65,8 @@ static void PingFmt(const char *fmt, ...)
 
     // 主通道：CFPreferences（cfprefsd 代写，SB/Settings 沙盒免疫——fopen /var/mobile 会被静默拒）
     // 读法：/var/mobile/Library/Preferences/com.nx.sensedark.debug.plist
+    // 0.1.0-20 白屏教训：禁止在调用线程同步写（cfprefsd 死亡会永久卡线程）——
+    // 移进后台块内单次同步写（canary 实证必落盘）
     {
         char key[320], val[24];
         const char *k;
@@ -78,11 +81,14 @@ static void PingFmt(const char *fmt, ...)
         struct tm tmv;
         localtime_r(&tv.tv_sec, &tmv);
         strftime(val, sizeof(val), "%H:%M:%S", &tmv);
-        CFPreferencesSetValue((__bridge CFStringRef)@(k),
-                              (__bridge CFStringRef)@(val),
-                              CFSTR("com.nx.sensedark.debug"),
-                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
+        NSString *keyStr = @(k), *valStr = @(val);
+        dispatch_async(dispatch_get_global_queue(0, 0), ^{
+            CFPreferencesSetValue((__bridge CFStringRef)keyStr,
+                                  (__bridge CFPropertyListRef)valStr,
+                                  CFSTR("com.nx.sensedark.debug"),
+                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
+        });
     }
 
     char req[384];
@@ -200,6 +206,8 @@ static void SensorStart(void)
 
 static void SensorRestart(void) { SensorStop(); SensorStart(); }
 
+// 0.1.0-19 教训：LoadPrefs 在 ctor 里跑，禁一切 cfprefsd XPC（服务未起时会阻塞 SB 启动）——
+// 保持文件读。跨进程竞态靠 Settings 侧"预写(AppSynchronize 强制落盘)+预发通知"解决。
 static void LoadPrefs(void)
 {
     NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
@@ -210,18 +218,47 @@ static void LoadPrefs(void)
     gSwitchDelay = [p[@"switchDelay"] ?: @2 intValue];
     gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
     gScheduleMode = [p[@"scheduleMode"] ?: @0 intValue];
+    gAutomaticOn = [p[@"automaticOn"] ?: @0 intValue]; // Settings 侧 DBSSettingsController 镜像
     if (gDownLux >= gUpLux) gDownLux = gUpLux - 5; // 保底滞回，防抖动
     gPendingMode = 0;
 }
 
-// 环境光调度是否在场：面板开关=总闸；选项页选了系统调度（1/2）就退场，选环境光（3）接管，
-// 从没进过选项页（0）保持旧行为（纯面板开关语义）
+// 环境光调度是否在场：面板开关=总闸。mode 3=接管；mode 1/2=系统调度，退场；
+// mode 0（没进过选项页）= 旧行为，但系统"自动"开着（automaticOn=1）时必须退场——
+// 否则我们的环境光切换会被系统当"手动改外观"，自动调度被秒关（实测：开关拨 4 次全被弹回）
 static BOOL AmbientActive(void)
 {
-    return gEnabled && gScheduleMode != 1 && gScheduleMode != 2;
+    if (!gEnabled) return NO;
+    if (gScheduleMode == 3) return YES;
+    if (gScheduleMode == 1 || gScheduleMode == 2) return NO;
+    return gAutomaticOn == 0;
 }
 
 #pragma mark - 切换
+
+typedef struct {
+    long long style;  // 0=none, 1=light, 2=dark
+    long long timing; // 0=none, 1=until next transition
+} SDStyleOverride;
+
+static IMP o_setOverride;
+
+static BOOL SupportsStyleOverride(Class c)
+{
+    static int cached = -1;
+    if (cached != -1) return cached == 1;
+    if (!c) return NO;
+    Method m = class_getInstanceMethod(c, @selector(setOverride:));
+    if (!m) { cached = 0; return NO; }
+    char argBuf[64] = {0};
+    method_getArgumentType(m, 2, argBuf, sizeof(argBuf));
+    // 兼容 {?=qq} / {UISUserInterfaceStyleModeOverride=qq}
+    const char *eq = strchr(argBuf, '=');
+    BOOL ok = (argBuf[0] == '{' && eq && strncmp(eq + 1, "qq}", 3) == 0);
+    PingFmt("sd-ov-enc?ok=%d&t=%s", ok, argBuf);
+    cached = ok ? 1 : 0;
+    return ok;
+}
 
 static BOOL IsDarkNow(void)
 {
@@ -232,13 +269,32 @@ static BOOL SetStyle(long long mode) // 1=浅 2=深；返回是否成功发起
 {
     Class c = objc_getClass("UISUserInterfaceStyleMode");
     if (!c) { PingFmt("sd-nostyleclass"); return NO; }
+    id m = [[c alloc] init];
+    if (!m) return NO;
+
+    long long curMode = 0;
+    if ([m respondsToSelector:@selector(modeValue)]) {
+        curMode = ((long long (*)(id, SEL))objc_msgSend)(m, @selector(modeValue));
+    }
+
+    // 原生“自动”模式（modeValue 100=日落到日出, 102=自定义时段）下，用 setOverride: 切换深浅色，
+    // 保持 modeValue 不变——这样“自动”开关不会被系统弹回关闭，“选项”行不会消失！
+    if (gScheduleMode == 3 && curMode >= 100 && SupportsStyleOverride(c)) {
+        SDStyleOverride ov = { .style = mode, .timing = 1 };
+        gSwitching = YES;
+        ((void (*)(id, SEL, SDStyleOverride))objc_msgSend)(m, @selector(setOverride:), ov);
+        gSwitching = NO;
+        PingFmt("sd-set-ov?s=%lld&cm=%lld", mode, curMode);
+        return YES;
+    }
+
     if (![c instancesRespondToSelector:@selector(setModeValue:)]) {
         PingFmt("sd-nomodevalue"); return NO;
     }
-    id m = [[c alloc] init];
     gSwitching = YES;
     ((void (*)(id, SEL, long long))objc_msgSend)(m, @selector(setModeValue:), mode);
     gSwitching = NO;
+    PingFmt("sd-set-mv?s=%lld&cm=%lld", mode, curMode);
     return YES;
 }
 
@@ -291,14 +347,18 @@ static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
                              const void *obj, CFDictionaryRef ui)
 {
     int oldInterval = gInterval;
+    int oldMode = gScheduleMode;
     BOOL oldEnabled = gEnabled;
     LoadPrefs();
+    if (gScheduleMode == 3 && oldMode != 3) {
+        gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
+    }
     if (gInterval != oldInterval && gSensorRunning) SensorRestart();
-    if (gEnabled != oldEnabled) {
-        if (gEnabled && !gScreenOff) SensorStart();
+    if (gEnabled != oldEnabled || (AmbientActive() && !gSensorRunning)) {
+        if (AmbientActive() && !gScreenOff) SensorStart();
         else if (!gEnabled) SensorStop();
     }
-    PingFmt("sd-prefs-reloaded?enabled=%d&mode=%d", gEnabled, gScheduleMode);
+    PingFmt("sd-prefs-reloaded?enabled=%d&mode=%d&auto=%d", gEnabled, gScheduleMode, gAutomaticOn);
 }
 
 // com.apple.iokit.hid.displayStatus 灭/亮都会发，无 payload；
@@ -314,22 +374,42 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 #pragma mark - hooks
 
-// 用户的 CC/设置手动切换也会走这里。环境光接管（scheduleMode==3）期间，
-// 系统日落/时段调度的翻转也走这里——不当"手动"处理（不暂停），交给 Evaluate 拉回
+// 用户的 CC/设置手动切换也会走这里。手动翻转在任何模式（含环境光接管）都暂停
+// 自动切换（否则环境光几秒内把用户手动选的深浅色翻回来）；解锁/重选环境光时恢复。
 %hook UISUserInterfaceStyleMode
 - (void)setModeValue:(long long)value
 {
     %orig;
-    if (gSwitching) gSwitching = NO;
-    else if (gScheduleMode == 3 && gEnabled) {
-        PingFmt("sd-ext-switch?set=%lld", value); // 环境光接管中：外部翻转（系统调度等），记录不暂停
-    }
-    else if (gPauseOnManual && gEnabled && !gPausedByManual) {
+    if (gSwitching) {
+        gSwitching = NO;
+    } else if ((value == 1 || value == 2) && gPauseOnManual && gEnabled && !gPausedByManual && AmbientActive()) {
         gPausedByManual = YES;
         PingFmt("sd-manual-pause?set=%lld", value);
     }
 }
 %end
+
+// 原生“自动”模式（modeValue 100/102）下的外观切换走 setOverride:
+//   - 我们自己 ALS 发起（gSwitching==YES）：直接放行
+//   - 系统日落/日出定时器清空 override（ov.style==0）：环境光接管时拦截，防与系统调度打架
+//   - 用户手动点浅色/深色（ov.style==1/2）：放行并暂停环境光，直到下次解锁恢复
+static void H_setOverride(id self, SEL _cmd, SDStyleOverride ov)
+{
+    if (gSwitching) {
+        ((void (*)(id, SEL, SDStyleOverride))o_setOverride)(self, _cmd, ov);
+        gSwitching = NO;
+        return;
+    }
+    if (gScheduleMode == 3 && gEnabled && ov.style == 0) {
+        PingFmt("sd-supp-clear-ov?t=%lld", ov.timing);
+        return;
+    }
+    ((void (*)(id, SEL, SDStyleOverride))o_setOverride)(self, _cmd, ov);
+    if ((ov.style == 1 || ov.style == 2) && gPauseOnManual && gEnabled && !gPausedByManual && AmbientActive()) {
+        gPausedByManual = YES;
+        PingFmt("sd-manual-pause-ov?s=%lld&t=%lld", ov.style, ov.timing);
+    }
+}
 
 // 压制系统调度器：SB 内的 DBSDeviceAppearanceScheduleController 若经 set_styleMode: 下发切换，
 // 环境光接管时跳过（探针记录它是否真的被调）
@@ -351,7 +431,7 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
     if (authenticated && (gPausedByManual || gScreenOff)) {
         gPausedByManual = NO;
         gScreenOff = NO;
-        if (gEnabled) SensorRestart();
+        if (AmbientActive()) SensorRestart();
         PingFmt("sd-resume");
     }
 }
@@ -362,57 +442,23 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
 %ctor
 {
 #if SD_DIAG
-    PingFmt("sd-loaded?ver=0.1.0-14");
+    PingFmt("sd-loaded?ver=0.1.0-23");
+#endif
 
-    // 探针：SB 里管外观调度的类（后续接管用），名字含外观/调度即报
+    // 按真实运行时 encoding 校验后安全 hook setOverride:
     {
-        unsigned int n = 0;
-        Class *classes = objc_copyClassList(&n);
-        for (unsigned int i = 0; i < n; i++) {
-            const char *name = class_getName(classes[i]);
-            if ((strstr(name, "Appearance") && strstr(name, "Sched")) ||
-                strstr(name, "AutoDarkMode"))
-                PingFmt("sd-sbcls?c=%s", name);
+        Class styleCls = objc_getClass("UISUserInterfaceStyleMode");
+        if (styleCls && SupportsStyleOverride(styleCls)) {
+            MSHookMessageEx(styleCls, @selector(setOverride:), (IMP)H_setOverride, &o_setOverride);
         }
-        if (classes) free(classes);
     }
-
-    // 探针 v6：DBS 调度控制器方法表（SB 侧接管/压制目标；ctor 一次 + 15s 一次防懒加载晚到）
-    {
-        void (^dumpDBS)(void) = ^{
-            Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
-            if (!dbs) { PingFmt("sd-sbdbs?found=0"); return; }
-            unsigned int m = 0;
-            Method *ms = class_copyMethodList(dbs, &m);
-            PingFmt("sd-sbdbs?found=1&n=%u", m);
-            for (unsigned int j = 0; j < m && j < 48; j++)
-                PingFmt("sd-sbdbs-m?m=%s", sel_getName(method_getName(ms[j])));
-            if (ms) free(ms);
-            Class sup = class_getSuperclass(dbs);
-            if (sup) PingFmt("sd-sbdbs-super?s=%s", class_getName(sup));
-        };
-        dumpDBS();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
-                       dispatch_get_global_queue(0, 0), dumpDBS);
-    }
-
-#endif // SD_DIAG（以上 ctor 探针全部可关）
 
     // 压制系统调度：SB 内 DBS 控制器经 set_styleMode: 下发的切换，环境光接管时拦截
     {
         Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
         if (dbs && class_getInstanceMethod(dbs, @selector(set_styleMode:)))
             MSHookMessageEx(dbs, @selector(set_styleMode:), (IMP)H_DBSSetStyle, &o_dbsSetStyle);
-        PingFmt("sd-supp-installed?has=%d", dbs != NULL);
     }
-
-#if SD_DIAG
-    // 探针：关键私有类存在性
-    PingFmt("sd-cls?stylemode=%d&coversheet=%d&bluelight=%d",
-            objc_getClass("UISUserInterfaceStyleMode") != NULL,
-            objc_getClass("CSCoverSheetViewController") != NULL,
-            objc_getClass("CBBlueLightClient") != NULL);
-#endif
 
     LoadPrefs();
 
@@ -441,7 +487,7 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
         add_dir("/Library/PreferenceBundles");
     });
 
-    if (gEnabled) SensorStart();
+    if (AmbientActive()) SensorStart();
 
 #if SD_PROBE_SWITCH
     // 首轮上机验证：12s 后自动翻转一次系统外观，2s 后回报是否真的切过去

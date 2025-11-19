@@ -5,52 +5,15 @@
 #import <substrate.h>
 #include <string.h>
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 #include <unistd.h>
 
-#define SD_DIAG 0 // 诊断开关：1=CFPreferences 日志（st- 前缀）+类表轮询全开；0=零开销
+#define SD_DIAG 1 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销
 
-// SenseDark Settings 侧正式功能（0.1.0-12）
-// 已实证（探针 v7）："选项"页 = DBSDeviceAppearanceScheduleController（PSListController 子类，
-//   push 页），specifiers 7 项：footer 组 / SCHEDULE_GROUP(radio,第1节) / 日落到日出(row0) /
-//   自定义时段(row1) / TIME_GROUP / 浅色 / 深色；radio 选中由控制器 didSelect 自管，
-//   readPreferenceValue: 不参与；显示与亮度主页 = DBSSettingsController（自动开关 get/set 所在）。
-// 做法：specifiers 里 SCHEDULE 项后插第三行"根据环境光（SenseDark）"；didSelect 拦截选择；
-//   cellForRow 包装管勾选；选择状态存 com.nx.sensedark 的 scheduleMode（0=无/1=日落/2=自定义/3=环境光），
-//   SB 侧同域读取；自动开关镜像 automaticOn，关闭时清 scheduleMode。
-
-#pragma mark - 异步日志（CFPreferences 域 com.nx.sensedark.debug，key 前缀 st-）
-
-static dispatch_queue_t gLogQ;
-static NSMutableDictionary<NSString *, NSString *> *gLogBuf;
-
-static void LogFlush(void)
-{
-    if (gLogBuf.count == 0) return;
-    [gLogBuf enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSString *v, BOOL *stop) {
-        CFPreferencesSetValue((__bridge CFStringRef)k, (__bridge CFStringRef)v,
-                              CFSTR("com.nx.sensedark.debug"),
-                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    }];
-    CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
-    [gLogBuf removeAllObjects];
-}
+#pragma mark - 轻量异步诊断日志（禁止在主线程同步 XPC，禁止高频轰炸 cfprefsd）
 
 static void Ping(const char *tag)
 {
-    if (!SD_DIAG) return; // 常量分支编译期消除；运行零开销
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        gLogQ = dispatch_queue_create("nx.sensedark.log", DISPATCH_QUEUE_SERIAL);
-        gLogBuf = [NSMutableDictionary new];
-        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gLogQ);
-        dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC, NSEC_PER_SEC);
-        dispatch_source_set_event_handler(t, ^{ LogFlush(); });
-        dispatch_resume(t);
-    });
-
+    if (!SD_DIAG) return;
     static int seq;
     static char launchTag[16];
     static dispatch_once_t lt;
@@ -62,21 +25,24 @@ static void Ping(const char *tag)
     });
 
     char key[340], val[24];
-    snprintf(key, sizeof(key), "st-%s-%06d %s", launchTag, __sync_fetch_and_add(&seq, 1) + 1, tag);
+    snprintf(key, sizeof(key), "st-%s-%04d %s", launchTag, __sync_fetch_and_add(&seq, 1) + 1, tag);
     struct timeval tv;
     gettimeofday(&tv, NULL);
     struct tm tmv;
     localtime_r(&tv.tv_sec, &tmv);
     strftime(val, sizeof(val), "%H:%M:%S", &tmv);
     NSString *keyStr = @(key), *valStr = @(val);
-    dispatch_async(gLogQ, ^{
-        gLogBuf[keyStr] = valStr;
-        if (gLogBuf.count >= 40) LogFlush();
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        CFPreferencesSetValue((__bridge CFStringRef)keyStr, (__bridge CFPropertyListRef)valStr,
+                              CFSTR("com.nx.sensedark.debug"),
+                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
     });
 }
 
 static void PingFmt(const char *fmt, ...)
 {
+    if (!SD_DIAG) return;
     char tag[256];
     va_list ap;
     va_start(ap, fmt);
@@ -85,7 +51,12 @@ static void PingFmt(const char *fmt, ...)
     Ping(tag);
 }
 
-#pragma mark - 状态读写（com.nx.sensedark 域；SB 侧 LoadPrefs 读同域文件）
+#pragma mark - 偏好读写（com.nx.sensedark 域；与 SpringBoard 侧共享）
+
+static NSString *const kPrefsDomain = @"com.nx.sensedark";
+static NSString *const kOurTitle = @"根据环境光";
+static NSString *const kOurSpecID = @"SENSEDARK_AMBIENT";
+static NSString *const kRadioCheckedKey = @"radioGroupCheckedSpecifier";
 
 static void PostPrefsChanged(void)
 {
@@ -96,7 +67,7 @@ static void PostPrefsChanged(void)
 
 static int ReadScheduleMode(void)
 {
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("scheduleMode"), CFSTR("com.nx.sensedark"));
+    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("scheduleMode"), (__bridge CFStringRef)kPrefsDomain);
     int m = v ? [(__bridge NSNumber *)v intValue] : 0;
     if (v) CFRelease(v);
     return m;
@@ -105,8 +76,9 @@ static int ReadScheduleMode(void)
 static void WriteKey(NSString *key, NSNumber *value)
 {
     CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
-                          CFSTR("com.nx.sensedark"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark"));
+                          (__bridge CFStringRef)kPrefsDomain,
+                          kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsDomain);
 }
 
 static void WriteScheduleMode(int mode)
@@ -116,24 +88,57 @@ static void WriteScheduleMode(int mode)
     PingFmt("st-mode-set?m=%d", mode);
 }
 
-#pragma mark - PSSpecifier 辅助（无头文件，全 msgSend/反射）
+#pragma mark - PSSpecifier / PSListController 运行时辅助
 
 static NSString *SpecIdent(id sp)
 {
-    if ([sp respondsToSelector:@selector(identifier)]) return [sp identifier];
-    return [sp propertyForKey:@"id"];
-}
-
-static NSString *SpecName(id sp)
-{
-    return [sp respondsToSelector:@selector(name)] ? [sp name] : @"";
+    if (!sp) return nil;
+    if ([sp respondsToSelector:@selector(identifier)])
+        return ((id (*)(id, SEL))objc_msgSend)(sp, @selector(identifier));
+    if ([sp respondsToSelector:@selector(propertyForKey:)])
+        return ((id (*)(id, SEL, id))objc_msgSend)(sp, @selector(propertyForKey:), @"id");
+    return nil;
 }
 
 static long SpecCellType(id sp)
 {
-    if ([sp respondsToSelector:@selector(cellType)])
+    if (sp && [sp respondsToSelector:@selector(cellType)])
         return ((long (*)(id, SEL))objc_msgSend)(sp, @selector(cellType));
-    return -1;
+    return 3; // PSListItemCell
+}
+
+static void SpecSetProperty(id sp, id value, NSString *key)
+{
+    if (sp && [sp respondsToSelector:@selector(setProperty:forKey:)])
+        ((void (*)(id, SEL, id, id))objc_msgSend)(sp, @selector(setProperty:forKey:), value, key);
+}
+
+static id SpecForID(id controller, NSString *ident)
+{
+    if (controller && [controller respondsToSelector:@selector(specifierForID:)])
+        return ((id (*)(id, SEL, id))objc_msgSend)(controller, @selector(specifierForID:), ident);
+    return nil;
+}
+
+static id SpecAtIndexPath(id controller, id indexPath)
+{
+    if (controller && indexPath && [controller respondsToSelector:@selector(specifierAtIndexPath:)])
+        return ((id (*)(id, SEL, id))objc_msgSend)(controller, @selector(specifierAtIndexPath:), indexPath);
+    return nil;
+}
+
+static NSIndexPath *IndexPathForSpec(id controller, id sp)
+{
+    if (controller && sp && [controller respondsToSelector:@selector(indexPathForSpecifier:)])
+        return ((NSIndexPath *(*)(id, SEL, id))objc_msgSend)(controller, @selector(indexPathForSpecifier:), sp);
+    return nil;
+}
+
+static BOOL IsRadioItemID(NSString *ident)
+{
+    return [ident isEqualToString:@"FROM_SUNSET_TO_SUNRISE"] ||
+           [ident isEqualToString:@"SCHEDULE"] ||
+           [ident isEqualToString:kOurSpecID];
 }
 
 static IMP SuperIMPFor(Class c, SEL sel)
@@ -145,173 +150,212 @@ static IMP SuperIMPFor(Class c, SEL sel)
     return NULL;
 }
 
-#pragma mark - 选项页布局（从 specifiers 数组动态推导 radio 节号/行号）
-
-static NSInteger sRadioSection = -1; // radio 组节号
-static NSInteger sOurRow = -1;       // 我们那一行的行号（radio 组内）
-
-static void RecomputeLayout(NSArray *specs)
+static void SyncRadioGroupCheckedSpecifier(id controller, id checkedSpec)
 {
-    sRadioSection = -1;
-    sOurRow = -1;
-    if (![specs count]) return;
-
-    // items[0] 必是组（footer），拿它的 cellType 当"组类型"锚点
-    long groupType = SpecCellType(specs[0]);
-    NSInteger groupCount = 0, itemIdx = -1, scheduleIdx = -1;
-    BOOL inRadio = NO;
-    for (id sp in specs) {
-        if (SpecCellType(sp) == groupType) { // 组
-            if (inRadio) break; // radio 之后第一个组（TIME_GROUP）→ 收工
-            if ([SpecIdent(sp) isEqualToString:@"SCHEDULE_GROUP"]) {
-                inRadio = YES;
-                sRadioSection = groupCount;
-            } else {
-                groupCount++;
-            }
-            continue;
-        }
-        if (inRadio) {
-            itemIdx++;
-            if ([SpecIdent(sp) isEqualToString:@"SCHEDULE"]) scheduleIdx = itemIdx;
-        }
-    }
-    if (sRadioSection >= 0) sOurRow = (scheduleIdx >= 0) ? scheduleIdx + 1 : 2;
-    if (sRadioSection < 0) { // 兜底：探针实证 radio=节1、SCHEDULE=行1 → 我们=行2
-        sRadioSection = 1;
-        sOurRow = 2;
+    id radioGroup = SpecForID(controller, @"SCHEDULE_GROUP");
+    if (radioGroup && checkedSpec) {
+        SpecSetProperty(radioGroup, checkedSpec, kRadioCheckedKey);
     }
 }
 
-#pragma mark - DBSDeviceAppearanceScheduleController hooks
-
-static IMP o_specifiers, o_didSelect, o_cellForRow;
-
-static NSString *const kOurTitle = @"根据环境光（SenseDark）";
-
-static NSArray *H_specifiers(id self, SEL _cmd)
+static void UpdateVisibleRadioCheckmarks(id controller, UITableView *tv, NSString *checkedID)
 {
-    NSArray *r = ((NSArray *(*)(id, SEL))o_specifiers)(self, _cmd);
-    if (![r count]) return r;
-
-    // 幂等：已有我们那行就只重算布局
-    for (id sp in r)
-        if ([SpecName(sp) isEqualToString:kOurTitle]) {
-            RecomputeLayout(r);
-            return r;
-        }
-
-    // 找 SCHEDULE 项作模板，构造第三行（cell 类型抄它，稳）
-    id template = nil;
-    NSInteger insertAt = 4; // plist 结构兜底位置（footer0 组1 日落2 时段3 → 插4）
-    for (NSUInteger i = 0; i < r.count; i++) {
-        NSString *ident = SpecIdent(r[i]);
-        if ([ident isEqualToString:@"SCHEDULE"]) {
-            template = r[i];
-            insertAt = i + 1;
-            break;
-        }
+    if (!tv) return;
+    NSArray<NSString *> *ids = @[@"FROM_SUNSET_TO_SUNRISE", @"SCHEDULE", kOurSpecID];
+    for (NSString *ident in ids) {
+        id sp = SpecForID(controller, ident);
+        NSIndexPath *ip = IndexPathForSpec(controller, sp);
+        if (!ip) continue;
+        UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+        if (!cell) continue;
+        cell.accessoryType = [ident isEqualToString:checkedID]
+            ? UITableViewCellAccessoryCheckmark
+            : UITableViewCellAccessoryNone;
     }
-    if (!template) {
-        for (NSUInteger i = 0; i < r.count; i++)
-            if ([SpecIdent(r[i]) isEqualToString:@"FROM_SUNSET_TO_SUNRISE"]) {
-                template = r[i];
+}
+
+#pragma mark - DBSDeviceAppearanceScheduleController hooks（选项页）
+
+static IMP o_loadSpecs, o_schedSpecifiers, o_schedViewWillAppear, o_didSelect, o_cellForRow;
+
+// 关键修复：loadSpecifiersFromPlistName:target: 必须返回 NSMutableArray！
+// DBSDeviceAppearanceScheduleController 的 specifiers 方法拿到后会直接调 addObjectsFromArray:
+// 追加 LIGHT/DARK 时间选择器；返回不可变 NSArray (__NSFrozenArrayM) 会当场 NSInvalidArgumentException 闪退。
+static id H_loadSpecs(id self, SEL _cmd, id name, id target)
+{
+    id r = ((id (*)(id, SEL, id, id))o_loadSpecs)(self, _cmd, name, target);
+    @try {
+        const char *cn = object_getClassName(self);
+        if (!cn || !strstr(cn, "DeviceAppearanceSchedule")) return r;
+        if (![r isKindOfClass:[NSArray class]] || [(NSArray *)r count] == 0) return r;
+
+        NSMutableArray *m = [r isKindOfClass:[NSMutableArray class]]
+            ? (NSMutableArray *)r
+            : [(NSArray *)r mutableCopy];
+
+        for (id sp in m) {
+            if ([SpecIdent(sp) isEqualToString:kOurSpecID]) return m;
+        }
+
+        id template = nil;
+        NSUInteger insertAt = NSNotFound;
+        for (NSUInteger i = 0; i < m.count; i++) {
+            NSString *ident = SpecIdent(m[i]);
+            if ([ident isEqualToString:@"SCHEDULE"]) {
+                template = m[i];
                 insertAt = i + 1;
                 break;
             }
+        }
+        if (!template) {
+            for (NSUInteger i = 0; i < m.count; i++) {
+                NSString *ident = SpecIdent(m[i]);
+                if ([ident isEqualToString:@"FROM_SUNSET_TO_SUNRISE"]) {
+                    template = m[i];
+                    insertAt = i + 1;
+                    break;
+                }
+            }
+        }
+        if (!template || insertAt == NSNotFound) {
+            Ping("st-loadspecs-no-template");
+            return m;
+        }
+
+        Class specCls = objc_getClass("PSSpecifier");
+        if (!specCls) return m;
+        id ours = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
+            specCls,
+            @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
+            kOurTitle, target ?: self, NULL, NULL, Nil, SpecCellType(template), NO);
+        if (!ours) {
+            Ping("st-loadspecs-make-fail");
+            return m;
+        }
+        SpecSetProperty(ours, kOurSpecID, @"id");
+
+        [m insertObject:ours atIndex:insertAt];
+        PingFmt("st-loadspecs-added?at=%lu&n=%lu&mut=%d",
+                (unsigned long)insertAt, (unsigned long)m.count,
+                [m isKindOfClass:[NSMutableArray class]]);
+        return m;
+    } @catch (NSException *e) {
+        PingFmt("st-loadspecs-exc?n=%s", e.name.UTF8String ?: "?");
+        return r;
     }
-    if (!template) return r;
-
-    long ct = SpecCellType(template);
-    id ours = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
-        objc_getClass("PSSpecifier"),
-        @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
-        kOurTitle, nil, NULL, NULL, Nil, ct, NO);
-    if (!ours) { Ping("st-make-item-fail"); return r; }
-
-    NSMutableArray *m = [r mutableCopy];
-    [m insertObject:ours atIndex:insertAt];
-    NSArray *out = [m copy];
-    RecomputeLayout(out);
-    PingFmt("st-item-added?at=%ld&sec=%ld&row=%ld", (long)insertAt, (long)sRadioSection, (long)sOurRow);
-    return out;
 }
 
-static BOOL IsOurRow(id ip)
+static NSArray *H_schedSpecifiers(id self, SEL _cmd)
 {
-    return sOurRow >= 0 && sRadioSection >= 0 &&
-           ((long(*)(id, SEL))objc_msgSend)(ip, @selector(section)) == sRadioSection &&
-           ((long(*)(id, SEL))objc_msgSend)(ip, @selector(row)) == sOurRow;
+    NSArray *r = ((NSArray *(*)(id, SEL))o_schedSpecifiers)(self, _cmd);
+    if (ReadScheduleMode() == 3) {
+        id ours = nil, radioGroup = nil;
+        for (id sp in r) {
+            NSString *ident = SpecIdent(sp);
+            if ([ident isEqualToString:kOurSpecID]) ours = sp;
+            else if ([ident isEqualToString:@"SCHEDULE_GROUP"]) radioGroup = sp;
+        }
+        if (radioGroup && ours) {
+            SpecSetProperty(radioGroup, ours, kRadioCheckedKey);
+        }
+    }
+    return r;
 }
 
-static BOOL IsSystemRadioRow(id ip)
+static void H_schedViewWillAppear(id self, SEL _cmd, BOOL animated)
 {
-    if (sRadioSection < 0) return NO;
-    long sec = ((long(*)(id, SEL))objc_msgSend)(ip, @selector(section));
-    long row = ((long(*)(id, SEL))objc_msgSend)(ip, @selector(row));
-    return sec == sRadioSection && (row == 0 || row == 1);
-}
-
-static void H_didSelect(id self, SEL _cmd, id tv, id ip)
-{
-    if (IsOurRow(ip)) {
-        WriteScheduleMode(3);
-        // 与选"日落到日出"同款反馈：收起时间组
-        ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
-            self, @selector(showScheduleSpecifiers:animated:), NO, YES);
-        // 刷新 radio 三行的勾选（cellForRow 包装会按 scheduleMode 上勾）
-        NSMutableArray *rows = [NSMutableArray new];
-        for (NSInteger i = 0; i < 3; i++)
-            [rows addObject:[NSIndexPath indexPathForRow:i inSection:sRadioSection]];
-        [(UITableView *)tv reloadRowsAtIndexPaths:rows withRowAnimation:UITableViewRowAnimationNone];
-        PingFmt("st-tap-ours");
-        return; // 我们的行不走系统逻辑
-    }
-    if (IsSystemRadioRow(ip)) {
-        // 镜像系统选择（row0=日落 1 / row1=自定义 2），让 SB 侧知道触发源换了
-        long row = ((long(*)(id, SEL))objc_msgSend)(ip, @selector(row));
-        WriteScheduleMode(row == 0 ? 1 : 2);
-        PingFmt("st-tap-sys?row=%ld", row);
-    }
-    ((void (*)(id, SEL, id, id))o_didSelect)(self, _cmd, tv, ip);
-    if (IsSystemRadioRow(ip) && sOurRow >= 0) {
-        // 从环境光切回系统项：我们的行要去勾
-        [(UITableView *)tv reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:sOurRow inSection:sRadioSection]]
-                                 withRowAnimation:UITableViewRowAnimationNone];
+    ((void (*)(id, SEL, BOOL))o_schedViewWillAppear)(self, _cmd, animated);
+    if (ReadScheduleMode() == 3) {
+        id ours = SpecForID(self, kOurSpecID);
+        SyncRadioGroupCheckedSpecifier(self, ours);
+        // 若系统底层仍处于自定义时段（modeValue=102），进入页面时可能展开了时间组，立即无动画收起
+        if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
+            [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {
+            BOOL showing = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(_showingScheduleSpecifiers));
+            if (showing) {
+                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+                    self, @selector(showScheduleSpecifiers:animated:), NO, NO);
+            }
+        }
     }
 }
 
-// 勾选管理：系统两行照旧；我们的行按 scheduleMode==3 上勾；
-// scheduleMode==3 时把系统两行的勾摘掉（否则双勾）
 static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
 {
     UITableViewCell *cell;
     if (o_cellForRow) {
         cell = ((UITableViewCell *(*)(id, SEL, id, id))o_cellForRow)(self, _cmd, tv, ip);
     } else {
-        static IMP superImp; // 类上原本没有该方法（继承链实现），手动调 super IMP
+        static IMP superImp;
         if (!superImp) superImp = SuperIMPFor(objc_getClass("DBSDeviceAppearanceScheduleController"), _cmd);
         cell = superImp
             ? ((UITableViewCell *(*)(id, SEL, id, id))superImp)(self, _cmd, tv, ip)
             : nil;
     }
-    if (!cell) return cell;
+    if (!cell) return nil;
 
-    long sec = ((long(*)(id, SEL))objc_msgSend)(ip, @selector(section));
-    long row = ((long(*)(id, SEL))objc_msgSend)(ip, @selector(row));
-    if (sec != sRadioSection || sRadioSection < 0) return cell;
-    if (row < 0 || row > 2) return cell;
+    id sp = SpecAtIndexPath(self, ip);
+    NSString *ident = SpecIdent(sp);
+    if (!IsRadioItemID(ident)) return cell;
 
     int mode = ReadScheduleMode();
     if (mode == 3) {
-        // 我们接管：row2 勾，系统两行去勾
-        cell.accessoryType = (row == 2) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (row == 2) {
+        cell.accessoryType = [ident isEqualToString:kOurSpecID]
+            ? UITableViewCellAccessoryCheckmark
+            : UITableViewCellAccessoryNone;
+    } else if ([ident isEqualToString:kOurSpecID]) {
         cell.accessoryType = UITableViewCellAccessoryNone;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     return cell;
+}
+
+static void H_didSelect(id self, SEL _cmd, id tv, id ip)
+{
+    id sp = SpecAtIndexPath(self, ip);
+    NSString *ident = SpecIdent(sp);
+
+    if ([ident isEqualToString:kOurSpecID]) {
+        [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
+
+        // 选中“根据环境光”：开启总闸与自动标记、写入 scheduleMode=3 并通知 SpringBoard 接管
+        WriteKey(@"enabled", @1);
+        WriteKey(@"automaticOn", @1);
+        WriteScheduleMode(3);
+
+        // 若自定义时间组正在展开，与选“日落到日出”一致，带动画收起
+        if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
+            [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {
+            BOOL showing = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(_showingScheduleSpecifiers));
+            if (showing) {
+                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(
+                    self, @selector(showScheduleSpecifiers:animated:), NO, YES);
+            }
+        }
+
+        SyncRadioGroupCheckedSpecifier(self, sp);
+        UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, kOurSpecID);
+        Ping("st-tap-ours");
+        return;
+    }
+
+    BOOL isSunset = [ident isEqualToString:@"FROM_SUNSET_TO_SUNRISE"];
+    BOOL isCustom = [ident isEqualToString:@"SCHEDULE"];
+    BOOL wasAmbient = (ReadScheduleMode() == 3);
+
+    if (isSunset || isCustom) {
+        WriteScheduleMode(isSunset ? 1 : 2);
+        if (wasAmbient) {
+            SyncRadioGroupCheckedSpecifier(self, sp);
+        }
+        PingFmt("st-tap-sys?id=%s", isSunset ? "sunset" : "custom");
+    }
+
+    ((void (*)(id, SEL, id, id))o_didSelect)(self, _cmd, tv, ip);
+
+    if ((isSunset || isCustom) && wasAmbient) {
+        // 系统底层原本就可能是同一模式（例如本来就是日落到日出），显式同步可见行勾选防双勾/无勾
+        UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, ident);
+    }
 }
 
 static void HookScheduleController(void)
@@ -321,38 +365,129 @@ static void HookScheduleController(void)
     Class c = objc_getClass("DBSDeviceAppearanceScheduleController");
     if (!c) return;
 
-    MSHookMessageEx(c, @selector(specifiers), (IMP)H_specifiers, &o_specifiers);
-    MSHookMessageEx(c, @selector(tableView:didSelectRowAtIndexPath:), (IMP)H_didSelect, &o_didSelect);
-    if (class_getInstanceMethod(c, @selector(tableView:cellForRowAtIndexPath:)))
+    if (class_getInstanceMethod(c, @selector(specifiers)))
+        MSHookMessageEx(c, @selector(specifiers), (IMP)H_schedSpecifiers, &o_schedSpecifiers);
+    if (class_getInstanceMethod(c, @selector(viewWillAppear:)))
+        MSHookMessageEx(c, @selector(viewWillAppear:), (IMP)H_schedViewWillAppear, &o_schedViewWillAppear);
+    if (class_getInstanceMethod(c, @selector(tableView:didSelectRowAtIndexPath:)))
+        MSHookMessageEx(c, @selector(tableView:didSelectRowAtIndexPath:), (IMP)H_didSelect, &o_didSelect);
+
+    BOOL hasCell = class_getInstanceMethod(c, @selector(tableView:cellForRowAtIndexPath:)) != NULL;
+    if (hasCell)
         MSHookMessageEx(c, @selector(tableView:cellForRowAtIndexPath:), (IMP)H_cellForRow, &o_cellForRow);
     else
         class_addMethod(c, @selector(tableView:cellForRowAtIndexPath:), (IMP)H_cellForRow, "@@:@@");
+
+    Class psl = objc_getClass("PSListController");
+    if (psl && class_getInstanceMethod(psl, @selector(loadSpecifiersFromPlistName:target:)))
+        MSHookMessageEx(psl, @selector(loadSpecifiersFromPlistName:target:), (IMP)H_loadSpecs, &o_loadSpecs);
+
     state = 1;
-    Ping("st-sched-hooked");
+    PingFmt("st-sched-hooked?cell=%d&ls=%d", hasCell, o_loadSpecs != NULL);
 }
 
-#pragma mark - DBSSettingsController：自动开关镜像
+#pragma mark - DBSSettingsController hooks（“显示与亮度”主页）
 
-static IMP o_setAuto, o_getAuto;
+static IMP o_setAuto, o_getAuto, o_schedStr, o_displayVWA;
 
-static void H_setAuto(id self, SEL _cmd, BOOL on, id spec)
+static void HandleAutoSet(BOOL on, int prevMode)
 {
-    ((void (*)(id, SEL, BOOL, id))o_setAuto)(self, _cmd, on, spec);
     WriteKey(@"automaticOn", @(on ? 1 : 0));
-    if (!on) WriteScheduleMode(0); // 自动关了 → 环境光调度一并退场
-    PostPrefsChanged();
-    PingFmt("st-auto-set?on=%d", on);
+    if (!on) {
+        WriteKey(@"enabled", @0);
+        WriteScheduleMode(0);
+    } else {
+        PostPrefsChanged();
+    }
+    PingFmt("st-auto-set?on=%d&prev=%d", on, prevMode);
 }
 
-static BOOL H_getAuto(id self, SEL _cmd, id spec)
+static void MirrorAutoGet(BOOL on)
+{
+    static int last = -1;
+    if (last != (int)on) {
+        last = (int)on;
+        WriteKey(@"automaticOn", @(on ? 1 : 0));
+    }
+}
+
+// 运行时按真实 method encoding 分别绑定 id (NSNumber *) 或 BOOL 签名，杜绝 ABI 类型不匹配崩溃
+static void H_setAuto_Obj(id self, SEL _cmd, id val, id spec)
+{
+    BOOL on = [val boolValue];
+    int prevMode = ReadScheduleMode();
+    if (!on) {
+        WriteKey(@"automaticOn", @0);
+        WriteKey(@"enabled", @0);
+        WriteScheduleMode(0);
+    } else {
+        WriteKey(@"automaticOn", @1);
+        PostPrefsChanged();
+    }
+    ((void (*)(id, SEL, id, id))o_setAuto)(self, _cmd, val, spec);
+    PingFmt("st-auto-set-obj?on=%d&prev=%d", on, prevMode);
+}
+
+static void H_setAuto_Bool(id self, SEL _cmd, BOOL on, id spec)
+{
+    int prevMode = ReadScheduleMode();
+    HandleAutoSet(on, prevMode);
+    ((void (*)(id, SEL, BOOL, id))o_setAuto)(self, _cmd, on, spec);
+}
+
+static id H_getAuto_Obj(id self, SEL _cmd, id spec)
+{
+    id v = ((id (*)(id, SEL, id))o_getAuto)(self, _cmd, spec);
+    MirrorAutoGet([v boolValue]);
+    return v;
+}
+
+static BOOL H_getAuto_Bool(id self, SEL _cmd, id spec)
 {
     BOOL v = ((BOOL (*)(id, SEL, id))o_getAuto)(self, _cmd, spec);
-    static int last = -1; // 每次渲染都会调 get，值没变就不写盘
-    if (last != (int)v) {
-        last = (int)v;
-        WriteKey(@"automaticOn", @(v ? 1 : 0));
-    }
+    MirrorAutoGet(v);
     return v;
+}
+
+// “显示与亮度”页“选项”行右侧副标题：
+//   - 选中“根据环境光”(scheduleMode==3) -> 固定显示“根据环境光”
+//   - 其余情况 -> 完全透传原生实现（根据日落到日出/自定义时段 + 当前深浅色动态显示）
+static id H_schedStr(id self, SEL _cmd)
+{
+    if (ReadScheduleMode() == 3) return kOurTitle;
+    return ((id (*)(id, SEL))o_schedStr)(self, _cmd);
+}
+
+// 从“定时切换外观”页返回“显示与亮度”页时，强制刷新“选项”行副标题，避免切环境光后旧文案残留
+static void H_displayVWA(id self, SEL _cmd, BOOL animated)
+{
+    ((void (*)(id, SEL, BOOL))o_displayVWA)(self, _cmd, animated);
+    if ([self respondsToSelector:@selector(_deviceAppearanceScheduleSpecifier)] &&
+        [self respondsToSelector:@selector(reloadSpecifier:animated:)]) {
+        id schedSpec = ((id (*)(id, SEL))objc_msgSend)(self, @selector(_deviceAppearanceScheduleSpecifier));
+        if (schedSpec && [self respondsToSelector:@selector(indexOfSpecifier:)]) {
+            NSInteger idx = ((NSInteger (*)(id, SEL, id))objc_msgSend)(self, @selector(indexOfSpecifier:), schedSpec);
+            if (idx != NSNotFound) {
+                ((void (*)(id, SEL, id, BOOL))objc_msgSend)(self, @selector(reloadSpecifier:animated:), schedSpec, NO);
+            }
+        }
+    }
+}
+
+static BOOL ArgTypeIsObject(Method m, unsigned int idx)
+{
+    if (!m) return YES;
+    char buf[32] = {0};
+    method_getArgumentType(m, idx, buf, sizeof(buf));
+    return buf[0] == '@';
+}
+
+static BOOL ReturnTypeIsObject(Method m)
+{
+    if (!m) return YES;
+    char buf[32] = {0};
+    method_getReturnType(m, buf, sizeof(buf));
+    return buf[0] == '@';
 }
 
 static void HookDisplayController(void)
@@ -361,86 +496,54 @@ static void HookDisplayController(void)
     if (state) return;
     Class c = objc_getClass("DBSSettingsController");
     if (!c) return;
+
     SEL s = @selector(setAutomaticAppearanceEnabled:forSpecifier:);
     SEL g = @selector(getAutomaticAppearanceEnabledForSpecifier:);
-    if (class_getInstanceMethod(c, s)) MSHookMessageEx(c, s, (IMP)H_setAuto, &o_setAuto);
-    if (class_getInstanceMethod(c, g)) MSHookMessageEx(c, g, (IMP)H_getAuto, &o_getAuto);
+    Method ms = class_getInstanceMethod(c, s);
+    Method mg = class_getInstanceMethod(c, g);
+
+    BOOL setIsObj = ArgTypeIsObject(ms, 2);
+    BOOL getIsObj = ReturnTypeIsObject(mg);
+
+    if (ms) MSHookMessageEx(c, s, setIsObj ? (IMP)H_setAuto_Obj : (IMP)H_setAuto_Bool, &o_setAuto);
+    if (mg) MSHookMessageEx(c, g, getIsObj ? (IMP)H_getAuto_Obj : (IMP)H_getAuto_Bool, &o_getAuto);
+
+    SEL ss = @selector(_deviceAppearanceScheduleString);
+    if (class_getInstanceMethod(c, ss))
+        MSHookMessageEx(c, ss, (IMP)H_schedStr, &o_schedStr);
+
+    SEL vwa = @selector(viewWillAppear:);
+    if (class_getInstanceMethod(c, vwa))
+        MSHookMessageEx(c, vwa, (IMP)H_displayVWA, &o_displayVWA);
+
     state = 1;
-    Ping("st-display-hooked");
+    PingFmt("st-display-hooked?ss=%d&so=%d&go=%d", o_schedStr != NULL, setIsObj, getIsObj);
 }
 
-#pragma mark - 类表轮询（诊断兜底：framework 懒加载后确认类在场）
-
-#if SD_DIAG
-static void DumpNewClasses(void)
-{
-    static NSMutableSet<NSString *> *seen;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ seen = [NSMutableSet new]; });
-
-    unsigned int n = 0;
-    Class *classes = objc_copyClassList(&n);
-    if (!classes) return;
-    for (unsigned int i = 0; i < n; i++) {
-        const char *cname = class_getName(classes[i]);
-        if (strncmp(cname, "DBS", 3) != 0 || !strstr(cname, "Appearance")) continue;
-        NSString *key = @(cname);
-        @synchronized (seen) {
-            if ([seen containsObject:key]) continue;
-            [seen addObject:key];
-        }
-        PingFmt("st-cls?c=%s", cname);
-    }
-    free(classes);
-}
-#endif // SD_DIAG
-
-// 页面控制器监控（顺带让 Logos 处理本文件，%ctor 才会被生成——
-// __attribute__((constructor)) 形态实测在 elleket/opainject 下不执行，原因未查）
+// 保留一个极简 Logos %hook，确保 Logos 生成 %ctor（此前实测裸 constructor 在 ellekit 下不触发）
 %hook UIViewController
 - (void)viewDidAppear:(BOOL)animated
 {
     %orig;
+#if SD_DIAG
     const char *cn = object_getClassName(self);
-    if (strncmp(cn, "PS", 2) == 0 || strncmp(cn, "DBS", 3) == 0 ||
-        strstr(cn, "Schedule") || strstr(cn, "DeviceAppearance"))
-        PingFmt("st-vc?c=%s", cn);
+    if (cn && (strcmp(cn, "DBSSettingsController") == 0 ||
+               strcmp(cn, "DBSDeviceAppearanceScheduleController") == 0)) {
+        PingFmt("st-vc?c=%s&m=%d", cn, ReadScheduleMode());
+    }
+#endif
 }
 %end
-
-// ctor 入口双通道哨兵：裸 socket HTTP 直发一条（CFPreferences 之外的独立验证通道）
-#if SD_DIAG
-static void HttpBeacon(const char *tag)
-{
-    char req[256];
-    snprintf(req, sizeof(req), "GET /%s HTTP/1.0\r\nHost: 192.168.2.22\r\n\r\n", tag);
-    const char *copy = strdup(req);
-    dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd >= 0) {
-            struct sockaddr_in a = {0};
-            a.sin_family = AF_INET;
-            a.sin_port = htons(8080);
-            inet_pton(AF_INET, "192.168.2.22", &a.sin_addr);
-            if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0)
-                write(fd, copy, strlen(copy));
-            close(fd);
-        }
-        free((void *)copy);
-    });
-}
-#endif // SD_DIAG
 
 %ctor
 {
 #if SD_DIAG
-    Ping("st-loaded?ver=14");
-    HttpBeacon("st14-ctor");
+    Ping("st-loaded?ver=23");
 #endif
-    HookScheduleController(); // 实测 Settings 启动时该类已在
+    HookScheduleController();
     HookDisplayController();
 
-    // 懒加载兜底轮询（约 5 分钟自停；hook 装好后每 tick 只是两个静态卫兵返回）
+    // DisplayAndBrightnessSettings.framework 懒加载兜底轮询，装完 hook 即自动停止
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                      dispatch_get_global_queue(0, 0));
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW,
@@ -449,7 +552,9 @@ static void HttpBeacon(const char *tag)
     dispatch_source_set_event_handler(timer, ^{
         HookScheduleController();
         HookDisplayController();
-        if (++ticks > 200) dispatch_suspend(timer);
+        if ((o_loadSpecs && o_schedStr) || ++ticks > 200) {
+            dispatch_source_cancel(timer);
+        }
     });
     dispatch_resume(timer);
 
