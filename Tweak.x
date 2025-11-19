@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <notify.h>
 
 // SenseDark：环境光 → 系统深浅色自动切换（DarkModeBuddy 的 iOS 版）
 // 机制参考 skittyblock/LightsOut(GPLv3)，实现全部重写：
@@ -30,8 +31,8 @@ static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
 #pragma mark - 状态
 
 static BOOL gEnabled = YES;
-static int gUpLux = 50;   // >= upLux 切浅
-static int gDownLux = 40; // <= downLux 切深
+static int gUpLux = 25;   // >= upLux 切浅
+static int gDownLux = 10; // <= downLux 切深
 static int gInterval = 3; // 采样间隔，秒
 static int gSwitchDelay = 2; // 切换防抖：越限后持续满足该秒数才切（0=立即）
 static BOOL gPauseOnManual = YES;
@@ -206,21 +207,42 @@ static void SensorStart(void)
 
 static void SensorRestart(void) { SensorStop(); SensorStart(); }
 
-// 0.1.0-19 教训：LoadPrefs 在 ctor 里跑，禁一切 cfprefsd XPC（服务未起时会阻塞 SB 启动）——
-// 保持文件读。跨进程竞态靠 Settings 侧"预写(AppSynchronize 强制落盘)+预发通知"解决。
-static void LoadPrefs(void)
+static void ApplyPrefsDict(NSDictionary *p)
 {
-    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
     gEnabled = [p[@"enabled"] ?: @YES boolValue];
-    gUpLux = [p[@"upLux"] ?: @50 intValue];
-    gDownLux = [p[@"downLux"] ?: @40 intValue];
+    gUpLux = [p[@"upLux"] ?: @25 intValue];
+    gDownLux = [p[@"downLux"] ?: @10 intValue];
     gInterval = [p[@"interval"] ?: @3 intValue];
     gSwitchDelay = [p[@"switchDelay"] ?: @2 intValue];
     gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
     gScheduleMode = [p[@"scheduleMode"] ?: @0 intValue];
-    gAutomaticOn = [p[@"automaticOn"] ?: @0 intValue]; // Settings 侧 DBSSettingsController 镜像
-    if (gDownLux >= gUpLux) gDownLux = gUpLux - 5; // 保底滞回，防抖动
+    gAutomaticOn = [p[@"automaticOn"] ?: @0 intValue];
+    if (gInterval < 1) gInterval = 1;
+    if (gSwitchDelay < 0) gSwitchDelay = 0;
+    if (gDownLux >= gUpLux) gDownLux = (gUpLux > 2 ? gUpLux - 2 : 0); // 低亮度保底滞回，不减成负数
     gPendingMode = 0;
+}
+
+// ctor 阶段专用：直接读 plist 文件，禁止同步 cfprefsd XPC（防 SB 启动卡死）
+static void LoadPrefs(void)
+{
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
+    ApplyPrefsDict(p);
+}
+
+// 运行期跨进程同步专用：从 cfprefsd 内存直读，解决 CFPreferences 异步落盘导致读旧值竞态
+static NSDictionary *CopyLivePrefsDict(void)
+{
+    CFStringRef domain = CFSTR("com.nx.sensedark");
+    CFPreferencesAppSynchronize(domain);
+    CFDictionaryRef cfDict = CFPreferencesCopyMultiple(NULL, domain,
+                                                       kCFPreferencesCurrentUser,
+                                                       kCFPreferencesAnyHost);
+    if (cfDict) {
+        NSDictionary *d = CFBridgingRelease(cfDict);
+        if (d.count > 0) return d;
+    }
+    return [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
 }
 
 // 环境光调度是否在场：面板开关=总闸。mode 3=接管；mode 1/2=系统调度，退场；
@@ -277,9 +299,9 @@ static BOOL SetStyle(long long mode) // 1=浅 2=深；返回是否成功发起
         curMode = ((long long (*)(id, SEL))objc_msgSend)(m, @selector(modeValue));
     }
 
-    // 原生“自动”模式（modeValue 100=日落到日出, 102=自定义时段）下，用 setOverride: 切换深浅色，
+    // 原生“自动”模式（modeValue 100=日落到日出, 102=自定义时段）下，一律用 setOverride: 切换深浅色，
     // 保持 modeValue 不变——这样“自动”开关不会被系统弹回关闭，“选项”行不会消失！
-    if (gScheduleMode == 3 && curMode >= 100 && SupportsStyleOverride(c)) {
+    if (curMode >= 100 && SupportsStyleOverride(c)) {
         SDStyleOverride ov = { .style = mode, .timing = 1 };
         gSwitching = YES;
         ((void (*)(id, SEL, SDStyleOverride))objc_msgSend)(m, @selector(setOverride:), ov);
@@ -322,11 +344,26 @@ static void Evaluate(long long lux)
     }
 }
 
+static void PublishLiveLux(long long lux)
+{
+    static int tok = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        notify_register_check("com.nx.sensedark.lux", &tok);
+    });
+    if (tok >= 0) {
+        // 存 lux + 1，使 0 表示“尚未上报”，>=1 表示真实 lux = state - 1
+        uint64_t val = (lux >= 0) ? (uint64_t)(lux + 1) : 1;
+        notify_set_state(tok, val);
+    }
+}
+
 // 事件回调（挂在主 runloop，可直接碰 UIKit）
 static void ALSEventCallback(void *target, void *refcon, void *queue, void *event) // NOLINT
 {
     if (s_EventGetType(event) != kSDHIDEventTypeALS) return;
     long long lux = s_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
+    PublishLiveLux(lux);
 
 #if SD_DIAG
     // 探针流：变化 >=10 或每第 30 个事件回报一次（固定 key 复写，防 debug plist 无限膨胀）
@@ -346,19 +383,25 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
                              const void *obj, CFDictionaryRef ui)
 {
-    int oldInterval = gInterval;
-    int oldMode = gScheduleMode;
-    BOOL oldEnabled = gEnabled;
-    LoadPrefs();
-    if (gScheduleMode == 3 && oldMode != 3) {
-        gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
-    }
-    if (gInterval != oldInterval && gSensorRunning) SensorRestart();
-    if (gEnabled != oldEnabled || (AmbientActive() && !gSensorRunning)) {
-        if (AmbientActive() && !gScreenOff) SensorStart();
-        else if (!gEnabled) SensorStop();
-    }
-    PingFmt("sd-prefs-reloaded?enabled=%d&mode=%d&auto=%d", gEnabled, gScheduleMode, gAutomaticOn);
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        NSDictionary *live = CopyLivePrefsDict();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            int oldInterval = gInterval;
+            int oldMode = gScheduleMode;
+            BOOL oldEnabled = gEnabled;
+            ApplyPrefsDict(live);
+            if (gScheduleMode == 3 && oldMode != 3) {
+                gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
+            }
+            if (gInterval != oldInterval && gSensorRunning) SensorRestart();
+            if (gEnabled != oldEnabled || (AmbientActive() && !gSensorRunning)) {
+                if (AmbientActive() && !gScreenOff) SensorStart();
+                else if (!gEnabled) SensorStop();
+            }
+            PingFmt("sd-prefs-reloaded?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d",
+                    gEnabled, gScheduleMode, gAutomaticOn, gUpLux, gDownLux, gSwitchDelay, gInterval);
+        });
+    });
 }
 
 // com.apple.iokit.hid.displayStatus 灭/亮都会发，无 payload；
@@ -442,7 +485,7 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
 %ctor
 {
 #if SD_DIAG
-    PingFmt("sd-loaded?ver=0.1.0-23");
+    PingFmt("sd-loaded?ver=0.1.0-24");
 #endif
 
     // 按真实运行时 encoding 校验后安全 hook setOverride:

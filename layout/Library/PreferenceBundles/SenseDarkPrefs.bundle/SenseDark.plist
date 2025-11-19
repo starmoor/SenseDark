@@ -2,131 +2,25 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>stringsTable</key>
+	<string>SenseDark</string>
 	<key>items</key>
 	<array>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>SenseDark</string>
+			<string>GUIDE_TITLE</string>
 			<key>footerText</key>
-			<string>环境光自动切换深浅色，改动即时生效。变亮阈值应大于变暗阈值，中间为滞回区。</string>
+			<string>GUIDE_FOOTER</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>启用</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>enabled</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>阈值（lux）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>变亮 ≥ 切浅色</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>upLux</string>
-			<key>default</key>
-			<integer>50</integer>
-			<key>min</key>
-			<integer>0</integer>
-			<key>max</key>
-			<integer>300</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>变暗 ≤ 切深色</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>downLux</string>
-			<key>default</key>
-			<integer>40</integer>
-			<key>min</key>
-			<integer>0</integer>
-			<key>max</key>
-			<integer>300</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>时序</string>
-			<key>footerText</key>
-			<string>防抖 = 光线越限后持续满足该秒数才切换（0 = 立即）；采样间隔 = 传感器读取频率。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>切换防抖（秒）</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>switchDelay</string>
-			<key>default</key>
-			<integer>2</integer>
-			<key>min</key>
-			<integer>0</integer>
-			<key>max</key>
-			<integer>30</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>采样间隔（秒）</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>interval</string>
-			<key>default</key>
-			<integer>3</integer>
-			<key>min</key>
-			<integer>1</integer>
-			<key>max</key>
-			<integer>30</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>行为</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>label</key>
-			<string>手动切换后暂停（解锁恢复）</string>
-			<key>defaults</key>
-			<string>com.nx.sensedark</string>
-			<key>key</key>
-			<string>pauseOnManual</string>
-			<key>default</key>
-			<true/>
+			<string>OPEN_DISPLAY_BUTTON</string>
+			<key>action</key>
+			<string>openDisplaySettings:</string>
 		</dict>
 	</array>
 </dict>

@@ -3,13 +3,16 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <substrate.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <notify.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 #define SD_DIAG 1 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销
 
-#pragma mark - 轻量异步诊断日志（禁止在主线程同步 XPC，禁止高频轰炸 cfprefsd）
+#pragma mark - 轻量异步诊断日志
 
 static void Ping(const char *tag)
 {
@@ -51,12 +54,35 @@ static void PingFmt(const char *fmt, ...)
     Ping(tag);
 }
 
-#pragma mark - 偏好读写（com.nx.sensedark 域；与 SpringBoard 侧共享）
+#pragma mark - 常量、多语言与偏好读写（com.nx.sensedark 域）
 
 static NSString *const kPrefsDomain = @"com.nx.sensedark";
-static NSString *const kOurTitle = @"根据环境光";
 static NSString *const kOurSpecID = @"SENSEDARK_AMBIENT";
+static NSString *const kAmbientPrefix = @"SD_AMB_";
 static NSString *const kRadioCheckedKey = @"radioGroupCheckedSpecifier";
+
+// 轻量多语言适配：中文 / 英语 / 俄语（其余语言默认回退英语）
+static NSString *SDLoc(NSString *zh, NSString *en, NSString *ru)
+{
+    NSString *lang = [NSLocale preferredLanguages].firstObject;
+    if ([lang hasPrefix:@"zh"]) return zh;
+    if ([lang hasPrefix:@"ru"]) return ru;
+    return en;
+}
+
+static NSString *SDTitleAmbient(void)
+{
+    return SDLoc(@"根据环境光", @"Ambient Light", @"По освещенности");
+}
+
+// PSCellType 枚举值（Preferences.framework）
+enum {
+    kSDGroupCell      = 0,
+    kSDListItemCell   = 3,
+    kSDTitleValueCell = 4,
+    kSDSliderCell     = 5,
+    kSDSwitchCell     = 6,
+};
 
 static void PostPrefsChanged(void)
 {
@@ -65,12 +91,16 @@ static void PostPrefsChanged(void)
                                          NULL, NULL, TRUE);
 }
 
+static id ReadPrefObj(NSString *key)
+{
+    CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kPrefsDomain);
+    return v ? CFBridgingRelease(v) : nil;
+}
+
 static int ReadScheduleMode(void)
 {
-    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("scheduleMode"), (__bridge CFStringRef)kPrefsDomain);
-    int m = v ? [(__bridge NSNumber *)v intValue] : 0;
-    if (v) CFRelease(v);
-    return m;
+    id v = ReadPrefObj(@"scheduleMode");
+    return [v respondsToSelector:@selector(intValue)] ? [v intValue] : 0;
 }
 
 static void WriteKey(NSString *key, NSNumber *value)
@@ -100,11 +130,18 @@ static NSString *SpecIdent(id sp)
     return nil;
 }
 
+static id SpecProp(id sp, NSString *key)
+{
+    if (sp && [sp respondsToSelector:@selector(propertyForKey:)])
+        return ((id (*)(id, SEL, id))objc_msgSend)(sp, @selector(propertyForKey:), key);
+    return nil;
+}
+
 static long SpecCellType(id sp)
 {
     if (sp && [sp respondsToSelector:@selector(cellType)])
         return ((long (*)(id, SEL))objc_msgSend)(sp, @selector(cellType));
-    return 3; // PSListItemCell
+    return kSDListItemCell;
 }
 
 static void SpecSetProperty(id sp, id value, NSString *key)
@@ -134,11 +171,23 @@ static NSIndexPath *IndexPathForSpec(id controller, id sp)
     return nil;
 }
 
+static NSInteger IndexOfSpec(id controller, id sp)
+{
+    if (controller && sp && [controller respondsToSelector:@selector(indexOfSpecifier:)])
+        return ((NSInteger (*)(id, SEL, id))objc_msgSend)(controller, @selector(indexOfSpecifier:), sp);
+    return NSNotFound;
+}
+
 static BOOL IsRadioItemID(NSString *ident)
 {
     return [ident isEqualToString:@"FROM_SUNSET_TO_SUNRISE"] ||
            [ident isEqualToString:@"SCHEDULE"] ||
            [ident isEqualToString:kOurSpecID];
+}
+
+static BOOL IsAmbientConfigID(NSString *ident)
+{
+    return [ident hasPrefix:kAmbientPrefix];
 }
 
 static IMP SuperIMPFor(Class c, SEL sel)
@@ -148,6 +197,439 @@ static IMP SuperIMPFor(Class c, SEL sel)
         if (m) return method_getImplementation(m);
     }
     return NULL;
+}
+
+#pragma mark - 实时环境光监测（仅在“选项”页选中“根据环境光”且页面可见时运行，离开即停）
+
+#define kSDHIDEventTypeALS 12
+#define kSDHIDEventFieldALSLevel (12 << 16)
+
+typedef void (*SDSettingsHIDCallback)(void *target, void *refcon, void *queue, void *event);
+
+static long long sLiveLux = -1; // -1=尚未读到
+static __weak id sLiveController = nil;
+static void *sHIDClient = NULL;
+static BOOL sHIDRunning = NO;
+static dispatch_source_t sNotifyPollTimer = nil;
+static int sLuxNotifyToken = -1;
+
+static void *(*h_ClientCreate)(CFAllocatorRef);
+static int (*h_ClientSetMatching)(void *, CFDictionaryRef);
+static CFArrayRef (*h_ClientCopyServices)(void *);
+static int (*h_ServiceSetProperty)(void *, CFStringRef, CFTypeRef);
+static int (*h_ClientSchedule)(void *, CFRunLoopRef, CFStringRef);
+static int (*h_ClientRegisterCallback)(void *, SDSettingsHIDCallback, void *, void *);
+static int (*h_ClientUnregisterCallback)(void *);
+static int (*h_ClientUnschedule)(void *, CFRunLoopRef, CFStringRef);
+static uint32_t (*h_EventGetType)(void *);
+static long long (*h_EventGetIntegerValue)(void *, int32_t);
+
+static NSString *FormatLiveLux(long long lux)
+{
+    if (lux < 0) return @"--";
+    return [NSString stringWithFormat:@"%lld %@", lux, SDLoc(@"lux", @"lux", @"лк")];
+}
+
+static void RefreshLiveLuxCellOnMain(void)
+{
+    id ctrl = sLiveController;
+    if (!ctrl) return;
+    id luxSpec = SpecForID(ctrl, @"SD_AMB_LUX");
+    if (!luxSpec) return;
+    NSIndexPath *ip = IndexPathForSpec(ctrl, luxSpec);
+    if (!ip) return;
+    UITableView *tv = [ctrl respondsToSelector:@selector(table)]
+        ? ((UITableView *(*)(id, SEL))objc_msgSend)(ctrl, @selector(table))
+        : nil;
+    UITableViewCell *cell = tv ? [tv cellForRowAtIndexPath:ip] : nil;
+    if (cell) {
+        cell.detailTextLabel.text = FormatLiveLux(sLiveLux);
+    }
+}
+
+static void OnLiveLuxSample(long long lux)
+{
+    if (lux < 0) lux = 0;
+    if (sLiveLux == lux) return;
+    sLiveLux = lux;
+    if ([NSThread isMainThread]) {
+        RefreshLiveLuxCellOnMain();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ RefreshLiveLuxCellOnMain(); });
+    }
+}
+
+static void SettingsHIDCallback(void *target, void *refcon, void *queue, void *event)
+{
+    if (!h_EventGetType || !h_EventGetIntegerValue) return;
+    if (h_EventGetType(event) != kSDHIDEventTypeALS) return;
+    long long lux = h_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
+    OnLiveLuxSample(lux);
+}
+
+static BOOL TryStartLocalHID(void)
+{
+    if (sHIDRunning) return YES;
+    static dispatch_once_t once;
+    static BOOL symsOK = NO;
+    dispatch_once(&once, ^{
+        h_ClientCreate = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
+        h_ClientSetMatching = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientSetMatching");
+        h_ClientCopyServices = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCopyServices");
+        h_ServiceSetProperty = dlsym(RTLD_DEFAULT, "IOHIDServiceClientSetProperty");
+        h_ClientSchedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientScheduleWithRunLoop");
+        h_ClientRegisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientRegisterEventCallback");
+        h_ClientUnregisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnregisterEventCallback");
+        h_ClientUnschedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnscheduleWithRunLoop");
+        h_EventGetType = dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
+        h_EventGetIntegerValue = dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+        symsOK = (h_ClientCreate && h_ClientSetMatching && h_ClientCopyServices &&
+                  h_ServiceSetProperty && h_ClientSchedule && h_ClientRegisterCallback &&
+                  h_EventGetType && h_EventGetIntegerValue);
+    });
+    if (!symsOK) return NO;
+
+    if (!sHIDClient) {
+        sHIDClient = h_ClientCreate(kCFAllocatorDefault);
+        if (!sHIDClient) return NO;
+        int page = 0xff00, usage = 4;
+        CFNumberRef vals[2] = {
+            CFNumberCreate(NULL, kCFNumberSInt32Type, &page),
+            CFNumberCreate(NULL, kCFNumberSInt32Type, &usage),
+        };
+        CFStringRef keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
+        CFDictionaryRef match = CFDictionaryCreate(NULL, (const void **)keys, (const void **)vals, 2,
+                                                   &kCFTypeDictionaryKeyCallBacks,
+                                                   &kCFTypeDictionaryValueCallBacks);
+        h_ClientSetMatching(sHIDClient, match);
+        CFRelease(match);
+        CFRelease(vals[0]);
+        CFRelease(vals[1]);
+    }
+
+    CFArrayRef svcs = h_ClientCopyServices(sHIDClient);
+    long n = svcs ? CFArrayGetCount(svcs) : 0;
+    if (n <= 0) {
+        if (svcs) CFRelease(svcs);
+        return NO;
+    }
+
+    int ri = 500000; // 0.5 秒快速响应，便于实时观察微调
+    CFNumberRef interval = CFNumberCreate(NULL, kCFNumberIntType, &ri);
+    h_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, 0), CFSTR("ReportInterval"), interval);
+    CFRelease(interval);
+    CFRelease(svcs);
+
+    h_ClientSchedule(sHIDClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+    h_ClientRegisterCallback(sHIDClient, SettingsHIDCallback, NULL, NULL);
+    sHIDRunning = YES;
+    return YES;
+}
+
+static void PollSpringBoardLuxOnce(void)
+{
+    if (sLuxNotifyToken < 0) {
+        notify_register_check("com.nx.sensedark.lux", &sLuxNotifyToken);
+    }
+    if (sLuxNotifyToken < 0) return;
+    uint64_t state = 0;
+    if (notify_get_state(sLuxNotifyToken, &state) == NOTIFY_STATUS_OK && state > 0) {
+        OnLiveLuxSample((long long)(state - 1));
+    }
+}
+
+static void StopLiveLuxMonitor(void)
+{
+    if (sHIDRunning && sHIDClient) {
+        if (h_ClientUnregisterCallback) h_ClientUnregisterCallback(sHIDClient);
+        if (h_ClientUnschedule) h_ClientUnschedule(sHIDClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+        sHIDRunning = NO;
+    }
+    if (sNotifyPollTimer) {
+        dispatch_source_cancel(sNotifyPollTimer);
+        sNotifyPollTimer = nil;
+    }
+}
+
+static void StartLiveLuxMonitor(id controller)
+{
+    sLiveController = controller;
+    // 先读取一次 SpringBoard 缓存的最新值，进页面瞬间即可显示数字而非空白
+    PollSpringBoardLuxOnce();
+
+    if (TryStartLocalHID()) {
+        if (sNotifyPollTimer) {
+            dispatch_source_cancel(sNotifyPollTimer);
+            sNotifyPollTimer = nil;
+        }
+        return;
+    }
+
+    // 兜底：若 Settings 进程拿不到本地 HID 服务，每秒读一次 SpringBoard 发布的 notify state
+    if (!sNotifyPollTimer) {
+        sNotifyPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(sNotifyPollTimer, DISPATCH_TIME_NOW,
+                                  (uint64_t)(1 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(sNotifyPollTimer, ^{
+            PollSpringBoardLuxOnce();
+        });
+        dispatch_resume(sNotifyPollTimer);
+    }
+}
+
+#pragma mark - 环境光设置项 Target 与 Specifier 构造（在选中“根据环境光”时动态展开）
+
+@interface SDAmbientPrefsTarget : NSObject
++ (instancetype)sharedTarget;
+- (id)getLiveLuxForSpecifier:(id)specifier;
+- (id)getAmbientPrefForSpecifier:(id)specifier;
+- (void)setAmbientPref:(id)value specifier:(id)specifier;
+@end
+
+@implementation SDAmbientPrefsTarget
+
++ (instancetype)sharedTarget
+{
+    static SDAmbientPrefsTarget *inst;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inst = [SDAmbientPrefsTarget new]; });
+    return inst;
+}
+
+- (id)getLiveLuxForSpecifier:(id)specifier
+{
+    return FormatLiveLux(sLiveLux);
+}
+
+- (id)getAmbientPrefForSpecifier:(id)specifier
+{
+    NSString *key = SpecProp(specifier, @"key");
+    id defVal = SpecProp(specifier, @"default");
+    id raw = key ? ReadPrefObj(key) : nil;
+    id val = raw ?: defVal;
+    if (!val) return @0;
+
+    // 滑块值自动对齐整数并限制在 [min, max] 范围内，避免历史大值越界或显示多位小数
+    if (SpecCellType(specifier) == kSDSliderCell) {
+        double v = round([val doubleValue]);
+        NSNumber *minN = SpecProp(specifier, @"min");
+        NSNumber *maxN = SpecProp(specifier, @"max");
+        if (minN && v < [minN doubleValue]) v = [minN doubleValue];
+        if (maxN && v > [maxN doubleValue]) v = [maxN doubleValue];
+        return @((int)v);
+    }
+    return @([val boolValue]);
+}
+
+- (void)setAmbientPref:(id)value specifier:(id)specifier
+{
+    NSString *key = SpecProp(specifier, @"key");
+    if (!key) return;
+
+    NSNumber *toWrite;
+    if (SpecCellType(specifier) == kSDSliderCell) {
+        int iv = (int)lround([value doubleValue]);
+        NSNumber *minN = SpecProp(specifier, @"min");
+        NSNumber *maxN = SpecProp(specifier, @"max");
+        if (minN && iv < [minN intValue]) iv = [minN intValue];
+        if (maxN && iv > [maxN intValue]) iv = [maxN intValue];
+        toWrite = @(iv);
+    } else {
+        toWrite = @([value boolValue]);
+    }
+
+    WriteKey(key, toWrite);
+    PostPrefsChanged();
+    PingFmt("st-pref-set?k=%s&v=%d", key.UTF8String, [toWrite intValue]);
+}
+
+@end
+
+static id MakeGroupSpecifier(NSString *ident, NSString *title, NSString *footer)
+{
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
+    id g = nil;
+    if ([specCls respondsToSelector:@selector(groupSpecifierWithID:name:)]) {
+        g = ((id (*)(Class, SEL, id, id))objc_msgSend)(
+            specCls, @selector(groupSpecifierWithID:name:), ident, title);
+    }
+    if (!g) {
+        g = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
+            specCls,
+            @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
+            title, nil, NULL, NULL, Nil, kSDGroupCell, NO);
+        SpecSetProperty(g, ident, @"id");
+    }
+    if (footer.length) {
+        SpecSetProperty(g, footer, @"footerText");
+    }
+    return g;
+}
+
+static id MakeSliderSpecifier(NSString *ident, NSString *key, double minVal, double maxVal, int defVal)
+{
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
+    id target = [SDAmbientPrefsTarget sharedTarget];
+    id sp = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
+        specCls,
+        @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
+        @"",
+        target,
+        @selector(setAmbientPref:specifier:),
+        @selector(getAmbientPrefForSpecifier:),
+        Nil,
+        kSDSliderCell,
+        NO);
+    if (!sp) return nil;
+    SpecSetProperty(sp, ident, @"id");
+    SpecSetProperty(sp, key, @"key");
+    SpecSetProperty(sp, kPrefsDomain, @"defaults");
+    SpecSetProperty(sp, @(minVal), @"min");
+    SpecSetProperty(sp, @(maxVal), @"max");
+    SpecSetProperty(sp, @(defVal), @"default");
+    SpecSetProperty(sp, @YES, @"showValue");
+    return sp;
+}
+
+static id MakeSwitchSpecifier(NSString *ident, NSString *title, NSString *key, BOOL defVal)
+{
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
+    id target = [SDAmbientPrefsTarget sharedTarget];
+    id sp = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
+        specCls,
+        @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
+        title,
+        target,
+        @selector(setAmbientPref:specifier:),
+        @selector(getAmbientPrefForSpecifier:),
+        Nil,
+        kSDSwitchCell,
+        NO);
+    if (!sp) return nil;
+    SpecSetProperty(sp, ident, @"id");
+    SpecSetProperty(sp, key, @"key");
+    SpecSetProperty(sp, kPrefsDomain, @"defaults");
+    SpecSetProperty(sp, @(defVal), @"default");
+    return sp;
+}
+
+static id MakeLiveLuxSpecifier(void)
+{
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
+    id target = [SDAmbientPrefsTarget sharedTarget];
+    id sp = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
+        specCls,
+        @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
+        SDLoc(@"当前环境光", @"Current Ambient Light", @"Текущая освещенность"),
+        target,
+        NULL,
+        @selector(getLiveLuxForSpecifier:),
+        Nil,
+        kSDTitleValueCell,
+        NO);
+    if (!sp) return nil;
+    SpecSetProperty(sp, @"SD_AMB_LUX", @"id");
+    return sp;
+}
+
+static const void *kAmbientSpecsAssocKey = &kAmbientSpecsAssocKey;
+
+// 顶部增加实时光照行，每个滑块单独成组：标题明确标出选项名，组脚清晰解释作用；
+// 亮度阈值聚焦低照度区间（0–100 lux），方便精细微调。
+static NSArray *AmbientSpecifiersForController(id controller)
+{
+    NSArray *cached = objc_getAssociatedObject(controller, kAmbientSpecsAssocKey);
+    if (cached) return cached;
+
+    NSMutableArray *arr = [NSMutableArray array];
+    void (^add)(id) = ^(id sp) { if (sp) [arr addObject:sp]; };
+
+    add(MakeGroupSpecifier(@"SD_AMB_GRP_LUX", @"", nil));
+    add(MakeLiveLuxSpecifier());
+
+    add(MakeGroupSpecifier(
+        @"SD_AMB_GRP_UP",
+        SDLoc(@"浅色阈值（lux）", @"Light Threshold (lux)", @"Порог светлого (лк)"),
+        SDLoc(@"环境光达到或高于此亮度时切换为浅色外观。应高于深色阈值，两者之间的差值为防闪烁缓冲。",
+              @"Switches to Light appearance when ambient light reaches or exceeds this level. Should be higher than the Dark threshold to prevent flickering.",
+              @"Переключает на светлое оформление, когда освещенность достигает или превышает это значение. Должно быть выше порога темного, чтобы избежать мерцания.")));
+    add(MakeSliderSpecifier(@"SD_AMB_UP", @"upLux", 1, 100, 25));
+
+    add(MakeGroupSpecifier(
+        @"SD_AMB_GRP_DOWN",
+        SDLoc(@"深色阈值（lux）", @"Dark Threshold (lux)", @"Порог темного (лк)"),
+        SDLoc(@"环境光低于或等于此亮度时切换为深色外观。数值越小越暗才切换（暗室约 0–10，室内灯光约 15–50）。",
+              @"Switches to Dark appearance when ambient light falls to or below this level. Lower values require darker environments (dark room ~0–10, indoor lighting ~15–50).",
+              @"Переключает на темное оформление, когда освещенность падает до этого значения или ниже. Чем меньше значение, тем темнее должно быть (темная комната ~0–10, в помещении ~15–50).")));
+    add(MakeSliderSpecifier(@"SD_AMB_DOWN", @"downLux", 0, 100, 10));
+
+    add(MakeGroupSpecifier(
+        @"SD_AMB_GRP_DELAY",
+        SDLoc(@"切换延迟（秒）", @"Switch Delay (sec)", @"Задержка переключения (сек)"),
+        SDLoc(@"光线越过阈值后需持续保持该秒数才执行切换，防止短暂遮挡传感器误触发（0 秒为立即切换）。",
+              @"Ambient light must stay past the threshold for this duration before switching, preventing accidental triggers from brief shadows (0 = instant).",
+              @"Освещенность должна оставаться за порогом в течение этого времени перед переключением, чтобы избежать ложных срабатываний (0 = мгновенно).")));
+    add(MakeSliderSpecifier(@"SD_AMB_DELAY", @"switchDelay", 0, 15, 2));
+
+    add(MakeGroupSpecifier(
+        @"SD_AMB_GRP_INTERVAL",
+        SDLoc(@"传感器采样间隔（秒）", @"Sampling Interval (sec)", @"Интервал опроса датчика (сек)"),
+        SDLoc(@"环境光传感器的检测周期。数值越小响应越快，数值越大越省电。",
+              @"How often the ambient light sensor is polled. Shorter intervals respond faster; longer intervals save battery.",
+              @"Частота опроса датчика освещенности. Меньший интервал ускоряет отклик, больший экономит заряд.")));
+    add(MakeSliderSpecifier(@"SD_AMB_INTERVAL", @"interval", 1, 15, 3));
+
+    add(MakeGroupSpecifier(
+        @"SD_AMB_GRP_BEHAVIOR",
+        SDLoc(@"手动切换", @"Manual Override", @"Ручное переключение"),
+        SDLoc(@"在控制中心或设置中手动切换深浅色后，暂时停止环境光自动切换，下次锁屏解锁后自动恢复。",
+              @"Pauses automatic ambient switching when you manually change appearance in Control Center or Settings, resuming after the next unlock.",
+              @"Приостанавливает автоматическую смену при ручном переключении в Пункте управления или Настройках и возобновляет после разблокировки.")));
+    add(MakeSwitchSpecifier(
+        @"SD_AMB_PAUSE",
+        SDLoc(@"手动切换后暂停自动", @"Pause After Manual Switch", @"Пауза после ручной смены"),
+        @"pauseOnManual",
+        YES));
+
+    NSArray *out = [arr copy];
+    objc_setAssociatedObject(controller, kAmbientSpecsAssocKey, out, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return out;
+}
+
+static void SetAmbientSpecifiersVisible(id controller, BOOL show, BOOL animated)
+{
+    NSArray *specs = AmbientSpecifiersForController(controller);
+    if (!specs.count) return;
+
+    BOOL isShown = (IndexOfSpec(controller, specs.firstObject) != NSNotFound);
+    if (show) {
+        StartLiveLuxMonitor(controller);
+    } else {
+        StopLiveLuxMonitor();
+    }
+    if (show == isShown) return;
+
+    if (show) {
+        if ([controller respondsToSelector:@selector(insertContiguousSpecifiers:afterSpecifierID:animated:)] &&
+            SpecForID(controller, kOurSpecID)) {
+            ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(
+                controller, @selector(insertContiguousSpecifiers:afterSpecifierID:animated:),
+                specs, kOurSpecID, animated);
+        } else if ([controller respondsToSelector:@selector(addSpecifiersFromArray:animated:)]) {
+            ((void (*)(id, SEL, id, BOOL))objc_msgSend)(
+                controller, @selector(addSpecifiersFromArray:animated:), specs, animated);
+        }
+        RefreshLiveLuxCellOnMain();
+    } else {
+        if ([controller respondsToSelector:@selector(removeContiguousSpecifiers:animated:)]) {
+            ((void (*)(id, SEL, id, BOOL))objc_msgSend)(
+                controller, @selector(removeContiguousSpecifiers:animated:), specs, animated);
+        }
+    }
 }
 
 static void SyncRadioGroupCheckedSpecifier(id controller, id checkedSpec)
@@ -176,11 +658,9 @@ static void UpdateVisibleRadioCheckmarks(id controller, UITableView *tv, NSStrin
 
 #pragma mark - DBSDeviceAppearanceScheduleController hooks（选项页）
 
-static IMP o_loadSpecs, o_schedSpecifiers, o_schedViewWillAppear, o_didSelect, o_cellForRow;
+static IMP o_loadSpecs, o_schedSpecifiers, o_schedViewWillAppear, o_schedViewWillDisappear, o_didSelect, o_cellForRow;
 
-// 关键修复：loadSpecifiersFromPlistName:target: 必须返回 NSMutableArray！
-// DBSDeviceAppearanceScheduleController 的 specifiers 方法拿到后会直接调 addObjectsFromArray:
-// 追加 LIGHT/DARK 时间选择器；返回不可变 NSArray (__NSFrozenArrayM) 会当场 NSInvalidArgumentException 闪退。
+// 必须返回 NSMutableArray（DBSDeviceAppearanceScheduleController 随后会 addObjectsFromArray:）
 static id H_loadSpecs(id self, SEL _cmd, id name, id target)
 {
     id r = ((id (*)(id, SEL, id, id))o_loadSpecs)(self, _cmd, name, target);
@@ -217,27 +697,19 @@ static id H_loadSpecs(id self, SEL _cmd, id name, id target)
                 }
             }
         }
-        if (!template || insertAt == NSNotFound) {
-            Ping("st-loadspecs-no-template");
-            return m;
-        }
+        if (!template || insertAt == NSNotFound) return m;
 
         Class specCls = objc_getClass("PSSpecifier");
         if (!specCls) return m;
         id ours = ((id (*)(Class, SEL, id, id, SEL, SEL, Class, long, BOOL))objc_msgSend)(
             specCls,
             @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
-            kOurTitle, target ?: self, NULL, NULL, Nil, SpecCellType(template), NO);
-        if (!ours) {
-            Ping("st-loadspecs-make-fail");
-            return m;
-        }
+            SDTitleAmbient(), target ?: self, NULL, NULL, Nil, SpecCellType(template), NO);
+        if (!ours) return m;
         SpecSetProperty(ours, kOurSpecID, @"id");
 
         [m insertObject:ours atIndex:insertAt];
-        PingFmt("st-loadspecs-added?at=%lu&n=%lu&mut=%d",
-                (unsigned long)insertAt, (unsigned long)m.count,
-                [m isKindOfClass:[NSMutableArray class]]);
+        PingFmt("st-loadspecs-added?at=%lu&n=%lu", (unsigned long)insertAt, (unsigned long)m.count);
         return m;
     } @catch (NSException *e) {
         PingFmt("st-loadspecs-exc?n=%s", e.name.UTF8String ?: "?");
@@ -268,7 +740,6 @@ static void H_schedViewWillAppear(id self, SEL _cmd, BOOL animated)
     if (ReadScheduleMode() == 3) {
         id ours = SpecForID(self, kOurSpecID);
         SyncRadioGroupCheckedSpecifier(self, ours);
-        // 若系统底层仍处于自定义时段（modeValue=102），进入页面时可能展开了时间组，立即无动画收起
         if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
             [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {
             BOOL showing = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(_showingScheduleSpecifiers));
@@ -277,11 +748,39 @@ static void H_schedViewWillAppear(id self, SEL _cmd, BOOL animated)
                     self, @selector(showScheduleSpecifiers:animated:), NO, NO);
             }
         }
+        SetAmbientSpecifiersVisible(self, YES, NO);
+    } else {
+        SetAmbientSpecifiersVisible(self, NO, NO);
+    }
+}
+
+static void H_schedViewWillDisappear(id self, SEL _cmd, BOOL animated)
+{
+    StopLiveLuxMonitor();
+    if (o_schedViewWillDisappear) {
+        ((void (*)(id, SEL, BOOL))o_schedViewWillDisappear)(self, _cmd, animated);
+    } else {
+        static IMP superImp;
+        if (!superImp) superImp = SuperIMPFor(objc_getClass("DBSDeviceAppearanceScheduleController"), _cmd);
+        if (superImp) ((void (*)(id, SEL, BOOL))superImp)(self, _cmd, animated);
     }
 }
 
 static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
 {
+    id sp = SpecAtIndexPath(self, ip);
+    NSString *ident = SpecIdent(sp);
+
+    // 我们自己的环境光配置 cell 直接交由父类 PSListController 渲染，
+    // 绕过 DBSDeviceAppearanceScheduleController 针对时间 picker 的 override，彻底杜绝越界/误转崩溃。
+    if (IsAmbientConfigID(ident)) {
+        static IMP superImp;
+        if (!superImp) superImp = SuperIMPFor(objc_getClass("DBSDeviceAppearanceScheduleController"), _cmd);
+        return superImp
+            ? ((UITableViewCell *(*)(id, SEL, id, id))superImp)(self, _cmd, tv, ip)
+            : nil;
+    }
+
     UITableViewCell *cell;
     if (o_cellForRow) {
         cell = ((UITableViewCell *(*)(id, SEL, id, id))o_cellForRow)(self, _cmd, tv, ip);
@@ -292,11 +791,7 @@ static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
             ? ((UITableViewCell *(*)(id, SEL, id, id))superImp)(self, _cmd, tv, ip)
             : nil;
     }
-    if (!cell) return nil;
-
-    id sp = SpecAtIndexPath(self, ip);
-    NSString *ident = SpecIdent(sp);
-    if (!IsRadioItemID(ident)) return cell;
+    if (!cell || !IsRadioItemID(ident)) return cell;
 
     int mode = ReadScheduleMode();
     if (mode == 3) {
@@ -314,15 +809,20 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     id sp = SpecAtIndexPath(self, ip);
     NSString *ident = SpecIdent(sp);
 
+    // 我们插入的滑块/开关行不透传给系统调度逻辑
+    if (IsAmbientConfigID(ident)) {
+        [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
+        return;
+    }
+
     if ([ident isEqualToString:kOurSpecID]) {
         [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
 
-        // 选中“根据环境光”：开启总闸与自动标记、写入 scheduleMode=3 并通知 SpringBoard 接管
         WriteKey(@"enabled", @1);
         WriteKey(@"automaticOn", @1);
         WriteScheduleMode(3);
 
-        // 若自定义时间组正在展开，与选“日落到日出”一致，带动画收起
+        // 收起自定义时间段（若展开），再丝滑展开环境光设置组
         if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
             [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {
             BOOL showing = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(_showingScheduleSpecifiers));
@@ -334,6 +834,7 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
 
         SyncRadioGroupCheckedSpecifier(self, sp);
         UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, kOurSpecID);
+        SetAmbientSpecifiersVisible(self, YES, YES);
         Ping("st-tap-ours");
         return;
     }
@@ -343,6 +844,8 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     BOOL wasAmbient = (ReadScheduleMode() == 3);
 
     if (isSunset || isCustom) {
+        // 先收起环境光设置组，再交回系统处理（含展开自定义时间组）
+        SetAmbientSpecifiersVisible(self, NO, YES);
         WriteScheduleMode(isSunset ? 1 : 2);
         if (wasAmbient) {
             SyncRadioGroupCheckedSpecifier(self, sp);
@@ -353,7 +856,6 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     ((void (*)(id, SEL, id, id))o_didSelect)(self, _cmd, tv, ip);
 
     if ((isSunset || isCustom) && wasAmbient) {
-        // 系统底层原本就可能是同一模式（例如本来就是日落到日出），显式同步可见行勾选防双勾/无勾
         UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, ident);
     }
 }
@@ -369,6 +871,10 @@ static void HookScheduleController(void)
         MSHookMessageEx(c, @selector(specifiers), (IMP)H_schedSpecifiers, &o_schedSpecifiers);
     if (class_getInstanceMethod(c, @selector(viewWillAppear:)))
         MSHookMessageEx(c, @selector(viewWillAppear:), (IMP)H_schedViewWillAppear, &o_schedViewWillAppear);
+    if (class_getInstanceMethod(c, @selector(viewWillDisappear:)))
+        MSHookMessageEx(c, @selector(viewWillDisappear:), (IMP)H_schedViewWillDisappear, &o_schedViewWillDisappear);
+    else
+        class_addMethod(c, @selector(viewWillDisappear:), (IMP)H_schedViewWillDisappear, "v@:B");
     if (class_getInstanceMethod(c, @selector(tableView:didSelectRowAtIndexPath:)))
         MSHookMessageEx(c, @selector(tableView:didSelectRowAtIndexPath:), (IMP)H_didSelect, &o_didSelect);
 
@@ -411,21 +917,12 @@ static void MirrorAutoGet(BOOL on)
     }
 }
 
-// 运行时按真实 method encoding 分别绑定 id (NSNumber *) 或 BOOL 签名，杜绝 ABI 类型不匹配崩溃
 static void H_setAuto_Obj(id self, SEL _cmd, id val, id spec)
 {
     BOOL on = [val boolValue];
     int prevMode = ReadScheduleMode();
-    if (!on) {
-        WriteKey(@"automaticOn", @0);
-        WriteKey(@"enabled", @0);
-        WriteScheduleMode(0);
-    } else {
-        WriteKey(@"automaticOn", @1);
-        PostPrefsChanged();
-    }
+    HandleAutoSet(on, prevMode);
     ((void (*)(id, SEL, id, id))o_setAuto)(self, _cmd, val, spec);
-    PingFmt("st-auto-set-obj?on=%d&prev=%d", on, prevMode);
 }
 
 static void H_setAuto_Bool(id self, SEL _cmd, BOOL on, id spec)
@@ -449,27 +946,20 @@ static BOOL H_getAuto_Bool(id self, SEL _cmd, id spec)
     return v;
 }
 
-// “显示与亮度”页“选项”行右侧副标题：
-//   - 选中“根据环境光”(scheduleMode==3) -> 固定显示“根据环境光”
-//   - 其余情况 -> 完全透传原生实现（根据日落到日出/自定义时段 + 当前深浅色动态显示）
 static id H_schedStr(id self, SEL _cmd)
 {
-    if (ReadScheduleMode() == 3) return kOurTitle;
+    if (ReadScheduleMode() == 3) return SDTitleAmbient();
     return ((id (*)(id, SEL))o_schedStr)(self, _cmd);
 }
 
-// 从“定时切换外观”页返回“显示与亮度”页时，强制刷新“选项”行副标题，避免切环境光后旧文案残留
 static void H_displayVWA(id self, SEL _cmd, BOOL animated)
 {
     ((void (*)(id, SEL, BOOL))o_displayVWA)(self, _cmd, animated);
     if ([self respondsToSelector:@selector(_deviceAppearanceScheduleSpecifier)] &&
         [self respondsToSelector:@selector(reloadSpecifier:animated:)]) {
         id schedSpec = ((id (*)(id, SEL))objc_msgSend)(self, @selector(_deviceAppearanceScheduleSpecifier));
-        if (schedSpec && [self respondsToSelector:@selector(indexOfSpecifier:)]) {
-            NSInteger idx = ((NSInteger (*)(id, SEL, id))objc_msgSend)(self, @selector(indexOfSpecifier:), schedSpec);
-            if (idx != NSNotFound) {
-                ((void (*)(id, SEL, id, BOOL))objc_msgSend)(self, @selector(reloadSpecifier:animated:), schedSpec, NO);
-            }
+        if (schedSpec && IndexOfSpec(self, schedSpec) != NSNotFound) {
+            ((void (*)(id, SEL, id, BOOL))objc_msgSend)(self, @selector(reloadSpecifier:animated:), schedSpec, NO);
         }
     }
 }
@@ -520,7 +1010,6 @@ static void HookDisplayController(void)
     PingFmt("st-display-hooked?ss=%d&so=%d&go=%d", o_schedStr != NULL, setIsObj, getIsObj);
 }
 
-// 保留一个极简 Logos %hook，确保 Logos 生成 %ctor（此前实测裸 constructor 在 ellekit 下不触发）
 %hook UIViewController
 - (void)viewDidAppear:(BOOL)animated
 {
@@ -538,12 +1027,11 @@ static void HookDisplayController(void)
 %ctor
 {
 #if SD_DIAG
-    Ping("st-loaded?ver=23");
+    Ping("st-loaded?ver=26");
 #endif
     HookScheduleController();
     HookDisplayController();
 
-    // DisplayAndBrightnessSettings.framework 懒加载兜底轮询，装完 hook 即自动停止
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                      dispatch_get_global_queue(0, 0));
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW,
