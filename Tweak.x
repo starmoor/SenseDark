@@ -3,27 +3,23 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <substrate.h>
-#include <dlfcn.h>
-#include <stdarg.h>
-#include <stdlib.h>
-#include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
 #include <notify.h>
 
 // SenseDark：环境光 → 系统深浅色自动切换（DarkModeBuddy 的 iOS 版）
 // 机制参考 skittyblock/LightsOut(GPLv3)，实现全部重写：
-//   - ALS 订阅：IOHIDEventSystemClient 匹配 PrimaryUsagePage 0xff00 / PrimaryUsage 4，
-//     设 ReportInterval(µs) 后事件回调里取 lux；符号全部 dlsym，不链私有 tbd
+//   - ALS 订阅：见 SDALSClient.h（IOHIDEventSystemClient 匹配 0xff00/4，dlsym 不链私有 tbd）
 //   - 切换：UIKit 私有类 UISUserInterfaceStyleMode setModeValue:(1=浅 2=深)
 //   - 滞回：lux >= upLux 切浅、lux <= downLux 切深（upLux > downLux，防临界抖动）
 //   - 手动切换（CC/设置）→ 暂停自动，解锁恢复；锁屏/灭屏 → 停传感器，解锁恢复
 // 只注入 SpringBoard（SenseDark.plist）。
 
 #define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
-#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
+#define SD_DIAG 0         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
+
+#define SDLOG_TAG_PREFIX "sb"
+#define SDLOG_SOCKET 1 // 裸 socket GET 到 Mac（监听 python3 -m http.server 8080）
+#include "SDLog.h"
+#include "SDALSClient.h"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.nx.sensedark.plist";
 static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
@@ -47,163 +43,16 @@ static BOOL gSwitching;      // 自己发起的切换（区分手动）
 static long long gLastPingLux = -1;
 static int gLuxEventCount;
 #endif
-static int gPingSeq;
-
 // 防抖挂起状态：越限方向 + 首次满足时间；回到滞回区或方向反转即清
 static long long gPendingMode; // 0=无 1=浅 2=深
 static NSTimeInterval gPendingSince;
 
-#pragma mark - 诊断 ping（oslog 不落盘，裸 socket GET 到 Mac，监听端 python3 -m http.server 8080）
-
-static void PingFmt(const char *fmt, ...)
-{
-    if (!SD_DIAG) return; // 常量分支，编译期消除；运行零开销
-    char tag[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(tag, sizeof(tag), fmt, ap);
-    va_end(ap);
-
-    // 主通道：CFPreferences（cfprefsd 代写，SB/Settings 沙盒免疫——fopen /var/mobile 会被静默拒）
-    // 读法：/var/mobile/Library/Preferences/com.nx.sensedark.debug.plist
-    // 0.1.0-20 白屏教训：禁止在调用线程同步写（cfprefsd 死亡会永久卡线程）——
-    // 移进后台块内单次同步写（canary 实证必落盘）
-    {
-        char key[320], val[24];
-        const char *k;
-        if (tag[0] == '~') {
-            k = tag; // '~' 前缀=固定 key 复写（高频流式值防膨胀）
-        } else {
-            snprintf(key, sizeof(key), "sb-%04d %s", __sync_fetch_and_add(&gPingSeq, 1) + 1, tag);
-            k = key;
-        }
-        struct timeval tv;
-        gettimeofday(&tv, NULL);
-        struct tm tmv;
-        localtime_r(&tv.tv_sec, &tmv);
-        strftime(val, sizeof(val), "%H:%M:%S", &tmv);
-        NSString *keyStr = @(k), *valStr = @(val);
-        dispatch_async(dispatch_get_global_queue(0, 0), ^{
-            CFPreferencesSetValue((__bridge CFStringRef)keyStr,
-                                  (__bridge CFPropertyListRef)valStr,
-                                  CFSTR("com.nx.sensedark.debug"),
-                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-            CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
-        });
-    }
-
-    char req[384];
-    snprintf(req, sizeof(req), "GET /%s?pid=%d HTTP/1.0\r\nHost: 192.168.2.22\r\n\r\n",
-             tag, getpid());
-    const char *reqCopy = strdup(req); // block 不能捕获栈数组
-
-    dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) { free((void *)reqCopy); return; }
-        struct sockaddr_in addr = {0};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(8080);
-        inet_pton(AF_INET, "192.168.2.22", &addr.sin_addr);
-        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
-            write(fd, reqCopy, strlen(reqCopy));
-        close(fd);
-        free((void *)reqCopy);
-    });
-}
-
-#pragma mark - IOHID（dlsym，值取自 Apple IOHIDEventTypes.h：type 12=ALS，Level 字段=12<<16）
-
-#define kSDHIDEventTypeALS 12
-#define kSDHIDEventFieldALSLevel (12 << 16)
-
-typedef void (*SDHIDEventCallback)(void *target, void *refcon, void *queue, void *event);
-
-static void *(*s_ClientCreate)(CFAllocatorRef);
-static int (*s_ClientSetMatching)(void *, CFDictionaryRef);
-static CFArrayRef (*s_ClientCopyServices)(void *);
-static int (*s_ServiceSetProperty)(void *, CFStringRef, CFTypeRef);
-static int (*s_ClientSchedule)(void *, CFRunLoopRef, CFStringRef);
-static int (*s_ClientRegisterCallback)(void *, SDHIDEventCallback, void *, void *);
-static int (*s_ClientUnregisterCallback)(void *);
-static int (*s_ClientUnschedule)(void *, CFRunLoopRef, CFStringRef);
-static uint32_t (*s_EventGetType)(void *);
-static long long (*s_EventGetIntegerValue)(void *, int32_t);
-
-static void *gClient;
-static CFRunLoopRef gRunLoop;
-static BOOL gSensorRunning;
-
 static void ALSEventCallback(void *target, void *refcon, void *queue, void *event);
 
-static BOOL HIDResolveSyms(void)
-{
-    s_ClientCreate = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
-    s_ClientSetMatching = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientSetMatching");
-    s_ClientCopyServices = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCopyServices");
-    s_ServiceSetProperty = dlsym(RTLD_DEFAULT, "IOHIDServiceClientSetProperty");
-    s_ClientSchedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientScheduleWithRunLoop");
-    s_ClientRegisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientRegisterEventCallback");
-    s_ClientUnregisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnregisterEventCallback");
-    s_ClientUnschedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnscheduleWithRunLoop");
-    s_EventGetType = dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
-    s_EventGetIntegerValue = dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+static void SensorStop(void) { SDALSStop(); }
 
-    BOOL ok = s_ClientCreate && s_ClientSetMatching && s_ClientCopyServices &&
-              s_ServiceSetProperty && s_ClientSchedule && s_ClientRegisterCallback &&
-              s_EventGetType && s_EventGetIntegerValue;
-    if (!ok) PingFmt("sd-hidsyms?create=%d", s_ClientCreate != NULL);
-    return ok;
-}
-
-static void SensorStop(void)
-{
-    if (!gClient || !gSensorRunning) return;
-    if (s_ClientUnregisterCallback) s_ClientUnregisterCallback(gClient);
-    if (s_ClientUnschedule) s_ClientUnschedule(gClient, gRunLoop, kCFRunLoopDefaultMode);
-    gSensorRunning = NO;
-}
-
-// 建 client → 按 usage 匹配 ALS → 设采样间隔 → 挂主 runloop 收事件
-static void SensorStart(void)
-{
-    if (!HIDResolveSyms()) return;
-
-    if (!gClient) {
-        gClient = s_ClientCreate(kCFAllocatorDefault);
-        if (!gClient) { PingFmt("sd-client-create-fail"); return; }
-
-        int page = 0xff00, usage = 4; // Apple vendor-defined page / ALS
-        CFNumberRef vals[2];
-        CFStringRef keys[2];
-        vals[0] = CFNumberCreate(NULL, kCFNumberSInt32Type, &page);
-        vals[1] = CFNumberCreate(NULL, kCFNumberSInt32Type, &usage);
-        keys[0] = CFStringCreateWithCString(NULL, "PrimaryUsagePage", kCFStringEncodingUTF8);
-        keys[1] = CFStringCreateWithCString(NULL, "PrimaryUsage", kCFStringEncodingUTF8);
-        CFDictionaryRef match = CFDictionaryCreate(NULL, (const void **)keys, (const void **)vals,
-                                                   2, &kCFTypeDictionaryKeyCallBacks,
-                                                   &kCFTypeDictionaryValueCallBacks);
-        s_ClientSetMatching(gClient, match);
-        CFRelease(match);
-        CFRelease(vals[0]); CFRelease(vals[1]);
-        CFRelease(keys[0]); CFRelease(keys[1]);
-    }
-
-    CFArrayRef svcs = s_ClientCopyServices(gClient);
-    long n = svcs ? CFArrayGetCount(svcs) : -1;
-    PingFmt("sd-alssvcs?n=%ld", n);
-    if (n <= 0) return;
-
-    int ri = gInterval * 1000000; // ReportInterval 单位 µs
-    CFNumberRef interval = CFNumberCreate(NULL, kCFNumberIntType, &ri);
-    s_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, 0), CFSTR("ReportInterval"), interval);
-    CFRelease(interval);
-    CFRelease(svcs);
-
-    gRunLoop = CFRunLoopGetMain();
-    s_ClientSchedule(gClient, gRunLoop, kCFRunLoopDefaultMode);
-    s_ClientRegisterCallback(gClient, ALSEventCallback, NULL, NULL);
-    gSensorRunning = YES;
-}
+// 采样间隔 gInterval 秒；失败（无服务/符号缺）静默返回，下次事件再重启
+static void SensorStart(void) { SDALSStart((uint32_t)gInterval * 1000000u, ALSEventCallback); }
 
 static void SensorRestart(void) { SensorStop(); SensorStart(); }
 
@@ -361,8 +210,8 @@ static void PublishLiveLux(long long lux)
 // 事件回调（挂在主 runloop，可直接碰 UIKit）
 static void ALSEventCallback(void *target, void *refcon, void *queue, void *event) // NOLINT
 {
-    if (s_EventGetType(event) != kSDHIDEventTypeALS) return;
-    long long lux = s_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
+    long long lux;
+    if (!SDALSEventLux(event, &lux)) return;
     PublishLiveLux(lux);
 
 #if SD_DIAG
@@ -393,8 +242,8 @@ static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
             if (gScheduleMode == 3 && oldMode != 3) {
                 gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
             }
-            if (gInterval != oldInterval && gSensorRunning) SensorRestart();
-            if (gEnabled != oldEnabled || (AmbientActive() && !gSensorRunning)) {
+            if (gInterval != oldInterval && SDALSRunning) SensorRestart();
+            if (gEnabled != oldEnabled || (AmbientActive() && !SDALSRunning)) {
                 if (AmbientActive() && !gScreenOff) SensorStart();
                 else if (!gEnabled) SensorStop();
             }
@@ -485,7 +334,7 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
 %ctor
 {
 #if SD_DIAG
-    PingFmt("sd-loaded?ver=0.1.0-24");
+    PingFmt("sd-loaded?ver=" SD_VERSION);
 #endif
 
     // 按真实运行时 encoding 校验后安全 hook setOverride:

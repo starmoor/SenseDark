@@ -3,56 +3,16 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <substrate.h>
-#include <dlfcn.h>
 #include <math.h>
 #include <notify.h>
 #include <string.h>
-#include <sys/time.h>
 #include <unistd.h>
 
-#define SD_DIAG 1 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销
+#define SD_DIAG 0 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销
 
-#pragma mark - 轻量异步诊断日志
-
-static void Ping(const char *tag)
-{
-    if (!SD_DIAG) return;
-    static int seq;
-    static char launchTag[16];
-    static dispatch_once_t lt;
-    dispatch_once(&lt, ^{
-        time_t now = time(NULL);
-        struct tm tmv;
-        localtime_r(&now, &tmv);
-        strftime(launchTag, sizeof(launchTag), "%H%M%S", &tmv);
-    });
-
-    char key[340], val[24];
-    snprintf(key, sizeof(key), "st-%s-%04d %s", launchTag, __sync_fetch_and_add(&seq, 1) + 1, tag);
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    struct tm tmv;
-    localtime_r(&tv.tv_sec, &tmv);
-    strftime(val, sizeof(val), "%H:%M:%S", &tmv);
-    NSString *keyStr = @(key), *valStr = @(val);
-    dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        CFPreferencesSetValue((__bridge CFStringRef)keyStr, (__bridge CFPropertyListRef)valStr,
-                              CFSTR("com.nx.sensedark.debug"),
-                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
-    });
-}
-
-static void PingFmt(const char *fmt, ...)
-{
-    if (!SD_DIAG) return;
-    char tag[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(tag, sizeof(tag), fmt, ap);
-    va_end(ap);
-    Ping(tag);
-}
+#define SDLOG_TAG_PREFIX "st"
+#include "SDLog.h"
+#include "SDALSClient.h"
 
 #pragma mark - 常量、多语言与偏好读写（com.nx.sensedark 域）
 
@@ -201,28 +161,10 @@ static IMP SuperIMPFor(Class c, SEL sel)
 
 #pragma mark - 实时环境光监测（仅在“选项”页选中“根据环境光”且页面可见时运行，离开即停）
 
-#define kSDHIDEventTypeALS 12
-#define kSDHIDEventFieldALSLevel (12 << 16)
-
-typedef void (*SDSettingsHIDCallback)(void *target, void *refcon, void *queue, void *event);
-
 static long long sLiveLux = -1; // -1=尚未读到
 static __weak id sLiveController = nil;
-static void *sHIDClient = NULL;
-static BOOL sHIDRunning = NO;
 static dispatch_source_t sNotifyPollTimer = nil;
 static int sLuxNotifyToken = -1;
-
-static void *(*h_ClientCreate)(CFAllocatorRef);
-static int (*h_ClientSetMatching)(void *, CFDictionaryRef);
-static CFArrayRef (*h_ClientCopyServices)(void *);
-static int (*h_ServiceSetProperty)(void *, CFStringRef, CFTypeRef);
-static int (*h_ClientSchedule)(void *, CFRunLoopRef, CFStringRef);
-static int (*h_ClientRegisterCallback)(void *, SDSettingsHIDCallback, void *, void *);
-static int (*h_ClientUnregisterCallback)(void *);
-static int (*h_ClientUnschedule)(void *, CFRunLoopRef, CFStringRef);
-static uint32_t (*h_EventGetType)(void *);
-static long long (*h_EventGetIntegerValue)(void *, int32_t);
 
 static NSString *FormatLiveLux(long long lux)
 {
@@ -261,69 +203,15 @@ static void OnLiveLuxSample(long long lux)
 
 static void SettingsHIDCallback(void *target, void *refcon, void *queue, void *event)
 {
-    if (!h_EventGetType || !h_EventGetIntegerValue) return;
-    if (h_EventGetType(event) != kSDHIDEventTypeALS) return;
-    long long lux = h_EventGetIntegerValue(event, kSDHIDEventFieldALSLevel);
+    long long lux;
+    if (!SDALSEventLux(event, &lux)) return;
     OnLiveLuxSample(lux);
 }
 
+// 0.5 秒快速响应，便于实时观察微调
 static BOOL TryStartLocalHID(void)
 {
-    if (sHIDRunning) return YES;
-    static dispatch_once_t once;
-    static BOOL symsOK = NO;
-    dispatch_once(&once, ^{
-        h_ClientCreate = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
-        h_ClientSetMatching = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientSetMatching");
-        h_ClientCopyServices = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCopyServices");
-        h_ServiceSetProperty = dlsym(RTLD_DEFAULT, "IOHIDServiceClientSetProperty");
-        h_ClientSchedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientScheduleWithRunLoop");
-        h_ClientRegisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientRegisterEventCallback");
-        h_ClientUnregisterCallback = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnregisterEventCallback");
-        h_ClientUnschedule = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientUnscheduleWithRunLoop");
-        h_EventGetType = dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
-        h_EventGetIntegerValue = dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
-        symsOK = (h_ClientCreate && h_ClientSetMatching && h_ClientCopyServices &&
-                  h_ServiceSetProperty && h_ClientSchedule && h_ClientRegisterCallback &&
-                  h_EventGetType && h_EventGetIntegerValue);
-    });
-    if (!symsOK) return NO;
-
-    if (!sHIDClient) {
-        sHIDClient = h_ClientCreate(kCFAllocatorDefault);
-        if (!sHIDClient) return NO;
-        int page = 0xff00, usage = 4;
-        CFNumberRef vals[2] = {
-            CFNumberCreate(NULL, kCFNumberSInt32Type, &page),
-            CFNumberCreate(NULL, kCFNumberSInt32Type, &usage),
-        };
-        CFStringRef keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
-        CFDictionaryRef match = CFDictionaryCreate(NULL, (const void **)keys, (const void **)vals, 2,
-                                                   &kCFTypeDictionaryKeyCallBacks,
-                                                   &kCFTypeDictionaryValueCallBacks);
-        h_ClientSetMatching(sHIDClient, match);
-        CFRelease(match);
-        CFRelease(vals[0]);
-        CFRelease(vals[1]);
-    }
-
-    CFArrayRef svcs = h_ClientCopyServices(sHIDClient);
-    long n = svcs ? CFArrayGetCount(svcs) : 0;
-    if (n <= 0) {
-        if (svcs) CFRelease(svcs);
-        return NO;
-    }
-
-    int ri = 500000; // 0.5 秒快速响应，便于实时观察微调
-    CFNumberRef interval = CFNumberCreate(NULL, kCFNumberIntType, &ri);
-    h_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, 0), CFSTR("ReportInterval"), interval);
-    CFRelease(interval);
-    CFRelease(svcs);
-
-    h_ClientSchedule(sHIDClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-    h_ClientRegisterCallback(sHIDClient, SettingsHIDCallback, NULL, NULL);
-    sHIDRunning = YES;
-    return YES;
+    return SDALSStart(500000, SettingsHIDCallback);
 }
 
 static void PollSpringBoardLuxOnce(void)
@@ -340,11 +228,7 @@ static void PollSpringBoardLuxOnce(void)
 
 static void StopLiveLuxMonitor(void)
 {
-    if (sHIDRunning && sHIDClient) {
-        if (h_ClientUnregisterCallback) h_ClientUnregisterCallback(sHIDClient);
-        if (h_ClientUnschedule) h_ClientUnschedule(sHIDClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-        sHIDRunning = NO;
-    }
+    SDALSStop();
     if (sNotifyPollTimer) {
         dispatch_source_cancel(sNotifyPollTimer);
         sNotifyPollTimer = nil;
@@ -1027,7 +911,7 @@ static void HookDisplayController(void)
 %ctor
 {
 #if SD_DIAG
-    Ping("st-loaded?ver=26");
+    Ping("st-loaded?ver=" SD_VERSION);
 #endif
     HookScheduleController();
     HookDisplayController();

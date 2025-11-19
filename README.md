@@ -1,31 +1,49 @@
 # SenseDark
 
-环境光 → 系统深浅色自动切换（DarkModeBuddy 的 iOS / roothide 版）。
+Switch the system Light/Dark appearance automatically from the **ambient light sensor** — a tweak for roothide jailbroken iPhones.
 
-只注入 SpringBoard：`IOHIDEventSystemClient` 订阅 ALS HID 服务（PrimaryUsagePage `0xff00` / PrimaryUsage `4`，`ReportInterval` 控采样秒数），lux 过阈值后用 UIKit 私有类 `UISUserInterfaceStyleMode setModeValue:`（1=浅 2=深）切系统外观。机制参考 skittyblock/LightsOut（GPLv3，实现全部重写，无代码复制）。
+Instead of a separate preference panel, SenseDark integrates directly into the native appearance settings: **Settings → Display & Brightness → Automatic → Options**, where a third choice **Ambient Light** appears alongside the system's *Sunset to Sunrise* / *Custom Schedule*. Selecting it expands an inline configuration group — thresholds, delay, sampling interval, manual-override behavior, and a **live lux readout** — all in the native UI, in Chinese / English / Russian. A small guide pane with a one-tap jump to Display & Brightness is also added under Settings.
 
-## 行为
+中文说明见[下方](#中文说明)。
 
-- lux ≥ upLux（默认 50）切浅色；lux ≤ downLux（默认 40）切深色；中间为滞回区防抖
-- 切换防抖（默认 2s，0=立即）：越限后需**持续满足**该秒数才真正切换，瞬时阴影/手扫过不跳
-- 采样间隔（默认 3s）：ALS 读取频率（`ReportInterval`）
-- 用户在 CC/设置里手动切换 → 暂停自动，下次解锁恢复（可在设置关掉）
-- 灭屏/锁屏暂停采样，解锁恢复（displayStatus 通知在灭/亮屏都会触发且无方向，统一按灭处理、解锁统一恢复——自动锁屏必先锁屏，语义等价）
+## How it works
 
-## 使用
+- Subscribes to the ALS HID service (`IOHIDEventSystemClient`, vendor page `0xff00` / usage `4`, `ReportInterval` controls sampling) — only inside SpringBoard
+- Switches appearance through UIKit's private `UISUserInterfaceStyleMode`; when the native *Automatic* mode is active it uses `setOverride:` so the system toggle stays on and the *Options* row doesn't disappear
+- **Hysteresis**: lux ≥ light threshold → Light, lux ≤ dark threshold → Dark; the gap between the two prevents flicker at the boundary
+- **Debounce**: light must stay past the threshold for N seconds before switching — a passing shadow won't trigger anything
+- **Manual override**: changing appearance manually in Control Center/Settings pauses automation until the next unlock
+- Screen off → sensor stops; unlock → resumes
 
-- 构建：`THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide`（Makefile 已写死 scheme）
-- 部署：`scp packages/*.deb iphone:/tmp/ && ssh iphone 'sudo dpkg -i /tmp/…deb && sudo killall SpringBoard'`（先 md5 比对确认传的是新包；dpkg 装完 mtime 是 deb 打包时间不是安装时间，别拿它判断新旧）
-- 设置 → SenseDark：阈值/间隔/开关热生效（darwin 通知）
-- 调试：监听 `python3 -m http.server 8080`（Mac IP 变了改 Tweak.x/Prefs.m 里的 `192.168.2.22`），tag：`sd-loaded/sd-cls/sd-alssvcs/sd-lux/sd-todark/sd-tolight/sd-manual-pause/sd-display-note-stop/sd-resume`
+Mechanism references skittyblock/LightsOut (GPLv3); the implementation is written from scratch with no code copied.
 
-## iOS 17.2 实测结论（2026-11）
+## Install
 
-- ALS HID 匹配 0xff00/4 在 iOS 17.2 仍可用，SB 内 dlsym `IOHIDEventSystemClient*` 即可（无需私有头/tbd）；室内暗光 lux≈11
-- `UISUserInterfaceStyleMode` 仍存在，`setModeValue:` 切换系统级外观有效（写入后 `UITraitCollection` 立即可读回）
-- `CBBlueLightClient`（Night Shift）类仍在，后续要联动可加
+roothide Bootstrap / roothide Dopamine (arm64e package). Install the `.deb` via Sileo or `dpkg -i`, then respring. Requires roothide versions of mobilesubstrate (ElleKit) and PreferenceLoader.
 
-## 坑
+## Build
 
-- 设置里没有面板：Settings 需在 Bootstrap App List 开注入（和 sms-keyword-filter 共用），并装 roothide 版 PreferenceLoader
-- 阈值数值感：室内夜间 ≈10 lux、白天窗边可到几百；先用 sd-lux 流观察再定阈值
+```bash
+git clone <this repo> && cd SenseDark
+THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
+```
+
+Built with the [roothide theos fork](https://github.com/roothide/theos) — the mainline theos has no roothide scheme.
+
+## Compatibility
+
+Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes and PSSpecifier machinery used here exist on other iOS 15–17 versions, but only 17.2 is tested.
+
+## 中文说明
+
+环境光自动切换系统深浅色外观的 roothide 越狱插件。
+
+无独立设置面板——直接集成进**设置 → 显示与亮度 → 自动 → 选项**：在系统的"日落到日出/自定义时段"之外新增第三项**「根据环境光」**，选中即在原生页面内展开配置组（浅色/深色阈值、切换延迟、采样间隔、手动切换暂停、实时环境光读数），界面为中/英/俄三语。设置里另有指引页，可一键跳转到显示与亮度。
+
+- lux ≥ 浅色阈值切浅色、≤ 深色阈值切深色，中间为滞回区防临界抖动
+- 越限需持续满足设定的秒数才切换，瞬时阴影不误触
+- 控制中心/设置手动切外观后暂停自动，下次解锁恢复
+- 灭屏停采样，解锁恢复
+- 机制参考 skittyblock/LightsOut（GPLv3），实现全部重写，无代码复制
+
+在 iOS 17.2（roothide Bootstrap）实测开发；构建需 [roothide theos fork](https://github.com/roothide/theos)。

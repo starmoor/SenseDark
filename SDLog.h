@@ -1,0 +1,105 @@
+// 共享异步诊断日志（SenseDark.dylib 前缀 sb- / SenseDarkSettings.dylib 前缀 st-）
+// 通道一：CFPreferences 域 com.nx.sensedark.debug——cfprefsd 代写，SB/Settings 沙盒免疫
+//         （fopen /var/mobile 会被静默拒）；读法：同名 debug plist
+// 通道二（SDLOG_SOCKET=1 时）：裸 socket GET 到 Mac，监听端 python3 -m http.server 8080
+// 铁律（0.1.0-20 白屏教训）：绝不在调用线程同步写 cfprefsd——一律后台块内单次同步写；
+// ctor 零 XPC。'~' 前缀 key = 固定复写（高频流式值防 debug plist 无限膨胀）。
+//
+// 用法：先 #define SD_DIAG（0/1）、可选 SDLOG_TAG_PREFIX / SDLOG_SOCKET / SDLOG_SOCKET_HOST，再 #include。
+
+#pragma once
+#include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
+#include <Foundation/Foundation.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SD_VERSION "0.1.0-27"
+
+#ifndef SDLOG_TAG_PREFIX
+#define SDLOG_TAG_PREFIX "sd"
+#endif
+
+#ifndef SDLOG_SOCKET
+#define SDLOG_SOCKET 0
+#endif
+
+#ifndef SDLOG_SOCKET_HOST
+#define SDLOG_SOCKET_HOST "192.168.2.22"
+#endif
+
+static int SDLogSeq;
+static char SDLogLaunchTag[16];
+static dispatch_once_t SDLogOnceToken;
+
+static void Ping(const char *tag)
+{
+    if (!SD_DIAG) return; // 常量分支，编译期消除；运行零开销
+    dispatch_once(&SDLogOnceToken, ^{
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        strftime(SDLogLaunchTag, sizeof(SDLogLaunchTag), "%H%M%S", &tmv);
+    });
+
+    char key[340], val[24];
+    const char *k;
+    if (tag[0] == '~') {
+        k = tag;
+    } else {
+        snprintf(key, sizeof(key), "%s-%s-%04d %s", SDLOG_TAG_PREFIX, SDLogLaunchTag,
+                 __sync_fetch_and_add(&SDLogSeq, 1) + 1, tag);
+        k = key;
+    }
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm tmv;
+    localtime_r(&tv.tv_sec, &tmv);
+    strftime(val, sizeof(val), "%H:%M:%S", &tmv);
+    NSString *keyStr = @(k), *valStr = @(val);
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        CFPreferencesSetValue((__bridge CFStringRef)keyStr,
+                              (__bridge CFPropertyListRef)valStr,
+                              CFSTR("com.nx.sensedark.debug"),
+                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
+    });
+
+#if SDLOG_SOCKET && SD_DIAG // 诊断关闭时彻底编译剔除，字符串不进发布二进制
+    char req[384];
+    snprintf(req, sizeof(req), "GET /%s?pid=%d HTTP/1.0\r\nHost: %s\r\n\r\n",
+             tag, getpid(), SDLOG_SOCKET_HOST);
+    char *reqCopy = strdup(req); // block 不能捕获栈数组
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) { free(reqCopy); return; }
+        struct sockaddr_in addr = {0};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(8080);
+        inet_pton(AF_INET, SDLOG_SOCKET_HOST, &addr.sin_addr);
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+            write(fd, reqCopy, strlen(reqCopy));
+        close(fd);
+        free(reqCopy);
+    });
+#endif
+}
+
+static void PingFmt(const char *fmt, ...)
+{
+    if (!SD_DIAG) return;
+    char tag[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tag, sizeof(tag), fmt, ap);
+    va_end(ap);
+    Ping(tag);
+}
