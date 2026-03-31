@@ -71,8 +71,8 @@ static inline int SDVersionCompare(NSString *a, NSString *b)
 
 // 默认值（SB 侧 ApplyPrefsDict 兜底 / Settings 侧滑块构造与读取回退，三处同源）
 #define SDDEF_ENABLED     1
-#define SDDEF_UP          25
-#define SDDEF_DOWN        10
+#define SDDEF_UP          130
+#define SDDEF_DOWN         20
 #define SDDEF_INTERVAL    3
 #define SDDEF_DELAY       2
 #define SDDEF_PAUSE       1
