@@ -52,3 +52,11 @@ THEOS=~/theos make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 ## Screenshots / 示例截图
 
 <p><img src="docs/screenshot-1.jpg" width="320" alt="Display &amp; Brightness → Automatic → Options with Ambient Light selected, live lux readout, and light threshold"> <img src="docs/screenshot-2.jpg" width="320" alt="Dark threshold, switch delay, sampling interval, low power policy, and pause on manual switch"></p>
+
+## Support
+
+Questions, bug reports and feature requests: [starmoordev@gmail.com](mailto:starmoordev@gmail.com)
+
+## 支持
+
+问题反馈、Bug 报告与功能建议：[starmoordev@gmail.com](mailto:starmoordev@gmail.com)
