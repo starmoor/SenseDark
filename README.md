@@ -1,62 +1,91 @@
 # SenseDark（光感深色）
 
-Automatically switches iOS Light/Dark appearance based on the ambient light sensor.
+[简体中文](#简体中文) | [English](#english)
 
-Settings live in native **Settings → Display & Brightness → Automatic → Options** as a third option, **Ambient Light**, next to *Sunset to Sunrise* and *Custom Schedule*. Selecting it expands controls for light/dark thresholds, switch delay, sampling interval, Low Power Mode policy, manual-switch pause, and a live lux readout. A standalone Settings pane jumps to Display & Brightness and lets you switch language (Follow System / 简体中文 / English / Русский).
+---
 
-中文说明见[下方](#中文说明)。
+<a id="简体中文"></a>
 
-## How it works
+## 简体中文
 
-- SpringBoard reads the ambient light sensor via `IOHIDEventSystemClient` (vendor page `0xff00`, usage `4`) and publishes the live lux reading and state to Settings.
-- Appearance switches through UIKit's `UISUserInterfaceStyleMode`. When native *Automatic* is on, it uses `setOverride:` so the system toggle stays enabled and the *Options* row stays in place.
-- Two thresholds (defaults: light ≥ 130 lux, dark ≤ 20 lux) and a hold delay (default: 2 s) avoid flicker near the boundary or from brief shadows.
-- Manual toggles in Control Center or Settings pause automation until the next unlock (or until resumed manually).
-- Sampling stops while the screen is off and resumes on unlock. Low Power Mode can keep normal sampling, slow down, or pause switching.
+**SenseDark（光感深色）** 是一款根据环境光传感器（lux）自动切换 iOS 系统浅色/深色外观的越狱插件，同时支持 **roothide** 与 **rootless** 越狱环境。
 
-Core sensor subscription and switching follow [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut) (GPLv3); the Options integration, schedule coexistence, debounce, Low Power Mode handling, localization, and roothide support are written from scratch.
+配置入口深度嵌入原生 **设置 → 显示与亮度 → 自动 → 选项**，在「日落到日出」「自定义时段」之外新增第三项**「根据环境光」**。选中后即可原地展开浅色/深色阈值、切换延迟、采样间隔、低电量策略、手动切换暂停与实时环境光读数；此外也在「设置」主列表提供独立入口，用于快速跳转「显示与亮度」及切换界面语言（跟随系统 / 简体中文 / English / Русский）。
 
-## Install & Compatibility
+### 特性
 
-Add `https://repo.rusti.cc/ios/` in Sileo or Zebra and install `SenseDark (roothide)` or `SenseDark (rootless)` for your jailbreak, or download a `.deb` from Releases and install with `dpkg -i`. Requires `mobilesubstrate` (ElleKit) and `preferenceloader`.
+- **原生设置深度集成**：在系统「自动 → 选项」页面内以第三选项形态呈现，交互与视觉和原生保持一致。
+- **双阈值滞回与防抖**：默认浅色阈值 ≥ `130 lux`、深色阈值 ≤ `20 lux`，配合切换延迟（默认 `2 s`），有效避免光线临界闪烁或短暂遮挡误触发。
+- **省电与场景自适应**：灭屏时自动停止传感器采样、解锁即刻恢复；支持在低电量模式下保持不变、降频采样或暂停切换。
+- **尊重手动操作**：在控制中心或系统设置中手动切换浅色/深色后自动暂停接管，直到下次解锁或手动恢复。
+- **四语界面支持**：内置跟随系统 / 简体中文 / English / Русский 四种语言。
 
-Developed and tested on iOS 17.2 (roothide Bootstrap). The `rootless` package builds, but has not been tested on a rootless device.
+### 工作原理
 
-## Build
+- 仅由 SpringBoard 通过 `IOHIDEventSystemClient`（vendor page `0xff00`、usage `4`）订阅环境光传感器，并向设置进程实时同步当前照度（lux）与运行状态。
+- 通过 UIKit 的 `UISUserInterfaceStyleMode` 执行外观切换；当系统「自动」处于开启状态时改用 `setOverride:`，不会导致系统「自动」开关被弹回关闭或使「选项」入口消失。
+
+### 安装与兼容性
+
+1. 在 Sileo 或 Zebra 中添加软件源 `https://repo.rusti.cc/ios/`，按你的越狱类型安装 `SenseDark (roothide)` 或 `SenseDark (rootless)`；也可从 Releases 下载 `.deb` 并通过 `dpkg -i` 手动安装。
+2. 依赖 `mobilesubstrate`（ElleKit）与 `preferenceloader`。
+3. 实测环境为 **iOS 17.2（roothide Bootstrap）**；`rootless` 包已提供完整构建，但尚未在 rootless 真机上实测。
+
+### 致谢
+
+核心传感器订阅与切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3）；选项页深度集成、时段共存、防抖、低电量策略、多语言与 roothide 适配均为从零重写实现。
+
+---
+
+<a id="english"></a>
+
+## English
+
+**SenseDark** automatically switches iOS Light/Dark appearance based on the ambient light sensor (lux), supporting both **roothide** and **rootless** jailbreaks.
+
+Settings live directly inside native **Settings → Display & Brightness → Automatic → Options** as a third option, **Ambient Light**, alongside *Sunset to Sunrise* and *Custom Schedule*. Selecting it expands in-place controls for light/dark thresholds, switch delay, sampling interval, Low Power Mode policy, pause-on-manual-switch, and a live lux readout. A standalone Settings pane also provides a quick jump to Display & Brightness and an in-app language switcher (Follow System / 简体中文 / English / Русский).
+
+### Features
+
+- **Native Options Integration**: Appears seamlessly as the third choice inside *Automatic → Options* with native styling.
+- **Dual-Threshold Hysteresis & Debounce**: Defaults of light ≥ `130 lux`, dark ≤ `20 lux`, and a `2 s` hold delay prevent flickering near boundaries or from brief shadows.
+- **Screen-Off & Low Power Aware**: Stops sampling when the screen turns off and resumes on unlock; configurable Low Power Mode policy (keep normal, slow down, or pause).
+- **Respects Manual Toggles**: Manually changing appearance in Control Center or Settings pauses automation until the next unlock (or until resumed manually).
+- **Multilingual UI**: Supports Follow System, Simplified Chinese, English, and Russian.
+
+### How It Works
+
+- SpringBoard subscribes to the ambient light sensor via `IOHIDEventSystemClient` (vendor page `0xff00`, usage `4`) and publishes live lux readings and state to Settings.
+- Appearance switches via UIKit's `UISUserInterfaceStyleMode`; when native *Automatic* is enabled, it uses `setOverride:` so the system toggle stays enabled and the *Options* row remains accessible.
+
+### Install & Compatibility
+
+1. Add `https://repo.rusti.cc/ios/` in Sileo or Zebra and install `SenseDark (roothide)` or `SenseDark (rootless)` for your jailbreak, or download a `.deb` from Releases and install with `dpkg -i`.
+2. Requires `mobilesubstrate` (ElleKit) and `preferenceloader`.
+3. Developed and tested on **iOS 17.2 (roothide Bootstrap)**. The `rootless` package builds cleanly, though it has not yet been tested on a physical rootless device.
+
+### Credits
+
+Core sensor subscription and appearance-switching approach inspired by [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut) (GPLv3); the Options integration, schedule coexistence, debounce, Low Power Mode handling, localization, and roothide support are written from scratch.
+
+---
+
+## 构建 / Build
 
 ```bash
 git clone https://github.com/starmoor/SenseDark.git && cd SenseDark
-# roothide (requires the roothide theos fork)
+
+# roothide (requires theos-roothide)
 THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
+
 # rootless
 THEOS=~/theos make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 ```
 
----
-
-## 中文说明
-
-**光感深色（SenseDark）**，根据环境光传感器（lux）自动切换 iOS 系统浅色/深色外观的越狱插件。
-
-配置直接放在原生 **设置 → 显示与亮度 → 自动 → 选项** 里，在「日落到日出」「自定义时段」之外多出第三项**「根据环境光」**。选中后在原地展开浅色/深色阈值、切换延迟、采样间隔、低电量策略、手动切换暂停与实时环境光读数。设置主列表另有一个入口页，用来直接跳转「显示与亮度」以及切换界面语言（跟随系统 / 简体中文 / English / Русский）。
-
-- 仅由 SpringBoard 订阅环境光传感器（`IOHIDEventSystemClient`），通过 `UISUserInterfaceStyleMode` 切换外观；系统「自动」开启时改用 `setOverride:`，不会把「自动」开关弹回关闭。
-- 双阈值滞回（默认浅色 ≥ 130 lux、深色 ≤ 20 lux）配合切换延迟（默认 2 秒）防临界闪烁或瞬时遮挡误触。
-- 灭屏停采样，解锁恢复；支持在低电量模式下保持不变、降频采样或暂停切换；在控制中心或设置手动切换外观后暂停自动，下次解锁恢复。
-- 核心传感器订阅与切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3），选项页集成、防抖、低电量策略、多语言与 roothide 适配均为重写实现。
-- 安装方式：在 Sileo / Zebra 添加源 `https://repo.rusti.cc/ios/`，按越狱类型安装 `SenseDark (roothide)` 或 `SenseDark (rootless)`，或从 GitHub Releases 下载 `.deb` 手动安装。依赖 `mobilesubstrate`（ElleKit）与 `preferenceloader`。
-- 实测环境为 iOS 17.2（roothide Bootstrap）；`rootless` 包已提供构建但未在真机上测试。
-
----
-
-## Screenshots / 示例截图
+## 示例截图 / Screenshots
 
 <p><img src="docs/screenshot-1.jpg" width="320" alt="Display &amp; Brightness → Automatic → Options with Ambient Light selected, live lux readout, and light threshold"> <img src="docs/screenshot-2.jpg" width="320" alt="Dark threshold, switch delay, sampling interval, low power policy, and pause on manual switch"></p>
 
-## Support
+## 反馈 / Support
 
-Questions, bug reports and feature requests: [starmoordev@gmail.com](mailto:starmoordev@gmail.com)
-
-## 支持
-
-问题反馈、Bug 报告与功能建议：[starmoordev@gmail.com](mailto:starmoordev@gmail.com)
+- [starmoordev@gmail.com](mailto:starmoordev@gmail.com)
