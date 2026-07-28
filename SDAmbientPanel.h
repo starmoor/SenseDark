@@ -297,8 +297,8 @@ static BOOL IsLowPowerPausedNow(void)
     [super layoutSubviews];
     CGFloat pad = 16.0;
     CGFloat w = fmax(0.0, self.bounds.size.width - pad * 2.0);
-    _trackView.frame = CGRectMake(pad, 12.0, w, 14.0);
-    CGFloat ly = 31.0, lh = 16.0;
+    _trackView.frame = CGRectMake(pad, 16.0, w, 14.0);
+    CGFloat ly = 36.0, lh = 16.0;
     _leftLabel.frame = CGRectMake(pad, ly, 36.0, lh);
     _rightLabel.frame = CGRectMake(pad + w - 42.0, ly, 42.0, lh);
     _midLabel.frame = CGRectMake(pad + 36.0, ly, fmax(0.0, w - 78.0), lh);
@@ -825,7 +825,7 @@ static void CleanupCustomAmbientViews(UITableViewCell *cell)
 static CGFloat HeightForAmbientSpecifier(id specifier)
 {
     NSString *kind = SpecProp(specifier, @"sdKind");
-    if ([kind isEqualToString:@"bar"]) return 56.0;
+    if ([kind isEqualToString:@"bar"]) return 62.0;
     if ([kind isEqualToString:@"slider"]) return 68.0;
     return -1.0; // 使用原生默认行高
 }
