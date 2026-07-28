@@ -10,11 +10,11 @@
 
 **SenseDark（光感深色）** 是一款根据环境光传感器（lux）自动切换 iOS 系统浅色/深色外观的越狱插件，同时支持 **roothide** 与 **rootless** 越狱环境。
 
-配置入口深度嵌入原生 **设置 → 显示与亮度 → 自动 → 选项**，在「日落到日出」「自定义时段」之外新增第三项**「根据环境光」**。选中后即可原地展开浅色/深色阈值、切换延迟、采样间隔、低电量策略、手动切换暂停与实时环境光读数；此外也在「设置」主列表提供独立入口，用于快速跳转「显示与亮度」及切换界面语言（跟随系统 / 简体中文 / English / Русский）。
+配置入口位于 **设置 → 显示与亮度 → 自动 → 选项** 中的第三项**「根据环境光」**（与「日落到日出」「自定义时段」并列），选中后可原地展开浅色/深色阈值、切换延迟、采样间隔、低电量策略、手动切换暂停与实时环境光读数；「设置」主列表另提供入口，用于快速跳转「显示与亮度」及切换界面语言（跟随系统 / 简体中文 / English / Русский）。
 
 ### 特性
 
-- **原生设置深度集成**：在系统「自动 → 选项」页面内以第三选项形态呈现，交互与视觉和原生保持一致。
+- **原生选项页配置**：在系统「自动 → 选项」页面中作为第三项出现，展开即可调整全部核心参数并查看实时 lux 读数。
 - **双阈值滞回与防抖**：默认浅色阈值 ≥ `130 lux`、深色阈值 ≤ `20 lux`，配合切换延迟（默认 `2 s`），有效避免光线临界闪烁或短暂遮挡误触发。
 - **省电与场景自适应**：灭屏时自动停止传感器采样、解锁即刻恢复；支持在低电量模式下保持不变、降频采样或暂停切换。
 - **尊重手动操作**：在控制中心或系统设置中手动切换浅色/深色后自动暂停接管，直到下次解锁或手动恢复。
@@ -33,7 +33,7 @@
 
 ### 致谢
 
-核心传感器订阅与切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3）；选项页深度集成、时段共存、防抖、低电量策略、多语言与 roothide 适配均为从零重写实现。
+核心传感器订阅与切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3）；选项页集成、时段共存、防抖、低电量策略、多语言与 roothide 适配均为独立重写实现。
 
 ---
 
@@ -43,11 +43,11 @@
 
 **SenseDark** automatically switches iOS Light/Dark appearance based on the ambient light sensor (lux), supporting both **roothide** and **rootless** jailbreaks.
 
-Settings live directly inside native **Settings → Display & Brightness → Automatic → Options** as a third option, **Ambient Light**, alongside *Sunset to Sunrise* and *Custom Schedule*. Selecting it expands in-place controls for light/dark thresholds, switch delay, sampling interval, Low Power Mode policy, pause-on-manual-switch, and a live lux readout. A standalone Settings pane also provides a quick jump to Display & Brightness and an in-app language switcher (Follow System / 简体中文 / English / Русский).
+Configuration lives inside **Settings → Display & Brightness → Automatic → Options** as a third option, **Ambient Light**, alongside *Sunset to Sunrise* and *Custom Schedule*. Selecting it expands in-place controls for light/dark thresholds, switch delay, sampling interval, Low Power Mode policy, pause-on-manual-switch, and a live lux readout. A standalone Settings pane also provides a quick jump to Display & Brightness and an in-app language switcher (Follow System / 简体中文 / English / Русский).
 
 ### Features
 
-- **Native Options Integration**: Appears seamlessly as the third choice inside *Automatic → Options* with native styling.
+- **In-Place Options Control**: Added as the third choice in *Automatic → Options* with inline threshold sliders and live lux readout.
 - **Dual-Threshold Hysteresis & Debounce**: Defaults of light ≥ `130 lux`, dark ≤ `20 lux`, and a `2 s` hold delay prevent flickering near boundaries or from brief shadows.
 - **Screen-Off & Low Power Aware**: Stops sampling when the screen turns off and resumes on unlock; configurable Low Power Mode policy (keep normal, slow down, or pause).
 - **Respects Manual Toggles**: Manually changing appearance in Control Center or Settings pauses automation until the next unlock (or until resumed manually).
