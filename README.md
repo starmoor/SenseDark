@@ -1,41 +1,37 @@
 # SenseDark（光感深色）
 
-Switch the system Light/Dark appearance automatically from the **ambient light sensor** — a tweak for roothide jailbroken iPhones.
+Switches the system Light/Dark appearance automatically based on the ambient light sensor. A tweak for roothide jailbroken iPhones.
 
-Instead of a separate preference panel, SenseDark integrates directly into the native appearance settings: **Settings → Display & Brightness → Automatic → Options**, where a third choice **Ambient Light** appears alongside the system's *Sunset to Sunrise* / *Custom Schedule*. Selecting it expands an inline configuration group — thresholds, delay, sampling interval, manual-override behavior, and a **live lux readout** — all in the native UI, in Chinese / English / Russian. A small guide pane with a one-tap jump to Display & Brightness is also added under Settings.
+The configuration lives right in the native appearance settings: **Settings → Display & Brightness → Automatic → Options** gains a third choice, *Ambient Light*, next to the system's *Sunset to Sunrise* / *Custom Schedule*. Selecting it expands an inline group with the light/dark thresholds, switch delay, sampling interval, manual-override behavior and a live lux readout. UI languages: Chinese, English, Russian. There is also a small guide pane under Settings that jumps straight to Display & Brightness.
 
 中文说明见[下方](#中文说明)。
 
 ## How it works
 
-- Subscribes to the ALS HID service (`IOHIDEventSystemClient`, vendor page `0xff00` / usage `4`, `ReportInterval` controls sampling) — only inside SpringBoard
-- Switches appearance through UIKit's private `UISUserInterfaceStyleMode`; when the native *Automatic* mode is active it uses `setOverride:` so the system toggle stays on and the *Options* row doesn't disappear
-- **Hysteresis**: lux ≥ light threshold → Light, lux ≤ dark threshold → Dark; the gap between the two prevents flicker at the boundary
-- **Debounce**: light must stay past the threshold for N seconds before switching — a passing shadow won't trigger anything
-- **Manual override**: changing appearance manually in Control Center/Settings pauses automation until the next unlock
-- Screen off → sensor stops; unlock → resumes
+- Subscribes to the ambient light sensor via `IOHIDEventSystemClient` (vendor page `0xff00`, usage `4`; `ReportInterval` controls the sampling rate). Only SpringBoard touches the sensor; the options page reads the value SpringBoard publishes
+- Switches appearance through UIKit's private `UISUserInterfaceStyleMode`. When the native *Automatic* mode is on it goes through `setOverride:`, which keeps the system toggle on and the *Options* row in place
+- Two thresholds with a gap between them prevent flicker at the boundary; light also has to stay past the threshold for a configurable number of seconds before anything switches, so a passing shadow doesn't count
+- Changing appearance by hand (Control Center or Settings) pauses the automation until the next unlock
+- Sensor stops while the screen is off and comes back on unlock
 
-The core pipeline — ALS subscription via `IOHIDEventSystemClient` (vendor page `0xff00`/usage 4, `ReportInterval` sampling), threshold hysteresis, manual-switch pause, screen-off pause, and switching via `UISUserInterfaceStyleMode` — follows the approach of skittyblock/LightsOut (GPLv3). The native Options-page integration, coexistence with the system *Automatic* schedule (`setOverride:`), time-based debounce, live lux readout, and roothide support are original. No code copied.
+The core pipeline (ALS subscription, hysteresis, manual-switch pause, switching via `UISUserInterfaceStyleMode`) follows skittyblock/LightsOut (GPLv3). The Options-page integration, coexistence with the system schedule, debounce, live readout and roothide support are written from scratch.
 
 ## Install
 
-roothide Bootstrap / roothide Dopamine (arm64e package). Install the `.deb` via Sileo or `dpkg -i`, then respring. Requires roothide versions of mobilesubstrate (ElleKit) and PreferenceLoader.
+roothide Bootstrap / roothide Dopamine (arm64e package). Install the `.deb` with Sileo or `dpkg -i` and respring. Requires roothide builds of mobilesubstrate (ElleKit) and PreferenceLoader.
 
 ## Build
 
 ```bash
 git clone https://github.com/starmoor/SenseDark && cd SenseDark
-# roothide (default)
 THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
-# rootless
-THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 ```
 
-Built with the [roothide theos fork](https://github.com/roothide/theos) — the mainline theos has no roothide scheme.
+Built with the [roothide theos fork](https://github.com/roothide/theos); mainline theos has no roothide scheme.
 
 ## Compatibility
 
-Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes and PSSpecifier machinery used here exist on other iOS 15–17 versions, but only 17.2 is tested.
+Developed and verified on iOS 17.2 (roothide Bootstrap). The code doesn't hardcode jailbreak paths, so a rootless build should be mostly a matter of switching the theos scheme, though that is untested. The private classes used here exist on iOS 15–17; only 17.2 has been tested.
 
 ## Code layout
 
@@ -50,18 +46,18 @@ Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes
 | `SDLog.h` | Async diagnostics (CFPreferences channel + optional socket probe), fully compiled out when `SD_DIAG=0` |
 | `SenseDarkPrefs.m` | Guide pane bundle (PreferenceLoader entry) — one-tap jump into Display & Brightness |
 
-Both `SD_DIAG` switches default to **0** (release, zero footprint); set to 1 to enable the diagnostics channel while debugging.
+Both `SD_DIAG` switches default to 0; set them to 1 to turn on the diagnostics channel while debugging.
 
 ## 中文说明
 
-**光感深色（SenseDark）**——环境光自动切换系统深浅色外观的 roothide 越狱插件。
+**光感深色（SenseDark）**，环境光自动切换系统深浅色外观的 roothide 越狱插件。
 
-无独立设置面板——直接集成进**设置 → 显示与亮度 → 自动 → 选项**：在系统的"日落到日出/自定义时段"之外新增第三项**「根据环境光」**，选中即在原生页面内展开配置组（浅色/深色阈值、切换延迟、采样间隔、手动切换暂停、实时环境光读数），界面为中/英/俄三语。设置里另有指引页，可一键跳转到显示与亮度。
+配置直接做在原生外观设置里：**设置 → 显示与亮度 → 自动 → 选项** 在系统的“日落到日出/自定义时段”之外多出第三项**「根据环境光」**，选中后在原地展开配置组，可以调浅色/深色阈值、切换延迟、采样间隔、手动切换暂停，还有实时环境光读数。界面支持中/英/俄三语，设置里另有一个指引页，一键跳到显示与亮度。
 
-- lux ≥ 浅色阈值切浅色、≤ 深色阈值切深色，中间为滞回区防临界抖动
-- 越限需持续满足设定的秒数才切换，瞬时阴影不误触
-- 控制中心/设置手动切外观后暂停自动，下次解锁恢复
+- lux ≥ 浅色阈值切浅色，≤ 深色阈值切深色，两阈值之间的滞回区防临界抖动
+- 越限要持续满足设定的秒数才真正切换，瞬时阴影不会误触
+- 在控制中心或设置里手动切外观会暂停自动切换，下次解锁恢复
 - 灭屏停采样，解锁恢复
-- 核心管线（`IOHIDEventSystemClient` 订阅环境光、双阈值滞回、手动切换暂停、灭屏停采样、`UISUserInterfaceStyleMode` 切换）参考 skittyblock/LightsOut（GPLv3）；原生选项页集成、与系统「自动」调度共存（`setOverride:`）、时间防抖、实时 lux 读数、roothide 适配为本项目原创；实现全部重写，无代码复制
+- 核心管线（ALS 订阅、滞回、手动暂停、切换原语）参考 skittyblock/LightsOut（GPLv3），选项页集成和其余实现全部原创
 
-在 iOS 17.2（roothide Bootstrap）实测开发；构建需 [roothide theos fork](https://github.com/roothide/theos)。
+在 iOS 17.2（roothide Bootstrap）上实测开发。日常构建用 [roothide theos fork](https://github.com/roothide/theos)；代码里没有硬编码越狱路径，换 rootless scheme 构建理论上可行，未实测。
