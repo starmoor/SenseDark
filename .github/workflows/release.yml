@@ -22,6 +22,8 @@ jobs:
       - name: Setup Theos (roothide fork; also provides the rootless scheme)
         run: |
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          rm -rf "$HOME/theos/sdks"
+          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
 
       - name: Build roothide package
         run: |
