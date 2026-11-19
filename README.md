@@ -24,7 +24,7 @@ roothide Bootstrap / roothide Dopamine (arm64e package). Install the `.deb` via 
 ## Build
 
 ```bash
-git clone <this repo> && cd SenseDark
+git clone https://github.com/starmoor/SenseDark && cd SenseDark
 THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
 ```
 

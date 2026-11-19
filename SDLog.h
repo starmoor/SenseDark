@@ -1,5 +1,5 @@
 // 共享异步诊断日志（SenseDark.dylib 前缀 sb- / SenseDarkSettings.dylib 前缀 st-）
-// 通道一：CFPreferences 域 com.nx.sensedark.debug——cfprefsd 代写，SB/Settings 沙盒免疫
+// 通道一：CFPreferences 域 SD_DEBUG_DOMAIN（见 SDCommon.h）——cfprefsd 代写，SB/Settings 沙盒免疫
 //         （fopen /var/mobile 会被静默拒）；读法：同名 debug plist
 // 通道二（SDLOG_SOCKET=1 时）：裸 socket GET 到 Mac，监听端 python3 -m http.server 8080
 // 铁律（0.1.0-20 白屏教训）：绝不在调用线程同步写 cfprefsd——一律后台块内单次同步写；
@@ -15,13 +15,15 @@
 #define SD_DIAG 0
 #endif
 
-#define SD_VERSION "0.1.0-30"
+#define SD_VERSION "0.1.0-31"
 
 #if SD_DIAG
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <Foundation/Foundation.h>
+
+#include "SDCommon.h" // SD_DEBUG_DOMAIN
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdarg.h>
@@ -76,9 +78,9 @@ static void Ping(const char *tag)
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         CFPreferencesSetValue((__bridge CFStringRef)keyStr,
                               (__bridge CFPropertyListRef)valStr,
-                              CFSTR("com.nx.sensedark.debug"),
+                              CFSTR(SD_DEBUG_DOMAIN),
                               kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-        CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
+        CFPreferencesAppSynchronize(CFSTR(SD_DEBUG_DOMAIN));
     });
 
 #if SDLOG_SOCKET

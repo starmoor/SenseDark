@@ -5,11 +5,12 @@
 
 #pragma once
 
-// 偏好存储与跨进程通知
-#define SD_PREFS_DOMAIN       "com.nx.sensedark"
-#define SD_PREFS_PATH         "/var/mobile/Library/Preferences/com.nx.sensedark.plist"
-#define SD_NOTE_PREFS_CHANGED "com.nx.sensedark.prefschanged" // Settings 写偏好后广播，SB 热重载
-#define SD_NOTE_LUX           "com.nx.sensedark.lux"          // SB 每次采样发布 notify state（lux+1，0=尚未上报）
+// 偏好存储与跨进程通知（域名对齐 GitHub 用户名 starmoor）
+#define SD_PREFS_DOMAIN       "com.starmoor.sensedark"
+#define SD_PREFS_PATH         "/var/mobile/Library/Preferences/com.starmoor.sensedark.plist"
+#define SD_NOTE_PREFS_CHANGED "com.starmoor.sensedark.prefschanged" // Settings 写偏好后广播，SB 侧热重载
+#define SD_NOTE_LUX           "com.starmoor.sensedark.lux"          // SB 每次采样发布 notify state（lux+1，0=尚未上报）
+#define SD_DEBUG_DOMAIN       SD_PREFS_DOMAIN ".debug"              // 诊断日志域（SDLog.h 写）
 
 // 偏好键
 #define SDKEY_ENABLED   "enabled"       // 总闸：选项页选"根据环境光"=1，"自动"开关关=0

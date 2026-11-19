@@ -1,9 +1,9 @@
-Package: com.nx.sensedark
+Package: com.starmoor.sensedark
 Name: SenseDark
-Version: 0.1.0-30
+Version: 0.1.0-31
 Architecture: iphoneos-arm64e
 Description: Switch system dark mode automatically based on ambient light sensor
-Maintainer: natexu
-Author: natexu
+Maintainer: starmoor
+Author: starmoor
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader

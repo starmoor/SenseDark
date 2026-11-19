@@ -31,7 +31,7 @@ static NSString *SDTitleAmbient(void)
     return SDLoc(@"根据环境光", @"Ambient Light", @"По освещенности");
 }
 
-#pragma mark - 偏好读写（com.nx.sensedark 域）
+#pragma mark - 偏好读写（com.starmoor.sensedark 域）
 
 static id ReadPrefObj(NSString *key)
 {
