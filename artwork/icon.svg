@@ -6,7 +6,8 @@
       <stop offset="1" stop-color="#05060D"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <!-- 满幅方形，圆角由 make-icon.sh 的 alpha 蒙版负责：qlmanage 渲 SVG 会把透明角落涂白 -->
+  <rect width="1024" height="1024" fill="url(#bg)"/>
   <!-- 本体：圆 + 左半填充，去掉装饰光线后加粗保证 29pt 下可读 -->
   <path d="M 512 212 A 300 300 0 0 0 512 812 Z" fill="#FFFFFF"/>
   <circle cx="512" cy="512" r="300" fill="none" stroke="#FFFFFF" stroke-width="56"/>
