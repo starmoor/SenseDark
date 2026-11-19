@@ -45,7 +45,7 @@ Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes
 | `SDPSSpec.h` | Private `PSSpecifier`/`PSListController` runtime helpers (dynamically probed, no private headers) |
 | `SDALSClient.h` | ALS HID client — `IOHIDEventSystemClient` via `dlsym`, vendor page `0xff00`/usage 4 |
 | `SDLog.h` | Async diagnostics (CFPreferences channel + optional socket probe), fully compiled out when `SD_DIAG=0` |
-| `Prefs.m` | Guide pane bundle (PreferenceLoader entry) — one-tap jump into Display & Brightness |
+| `SenseDarkPrefs.m` | Guide pane bundle (PreferenceLoader entry) — one-tap jump into Display & Brightness |
 
 Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0 for release builds.
 

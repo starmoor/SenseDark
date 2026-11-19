@@ -11,7 +11,7 @@ SenseDarkSettings_FILES = SenseDarkSettings.x
 SenseDarkSettings_CFLAGS = -fobjc-arc
 
 BUNDLE_NAME = SenseDarkPrefs
-SenseDarkPrefs_FILES = Prefs.m
+SenseDarkPrefs_FILES = SenseDarkPrefs.m
 SenseDarkPrefs_CFLAGS = -fobjc-arc
 SenseDarkPrefs_INSTALL_PATH = /Library/PreferenceBundles
 SenseDarkPrefs_PRIVATE_FRAMEWORKS = Preferences
