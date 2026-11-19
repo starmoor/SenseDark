@@ -21,7 +21,10 @@
 - (void)viewDidLoad
 {
     [super viewDidLoad];
-    self.title = @"SenseDark";
+    // 中文名「光感深色」随系统中文显示；其余语言回退品牌名
+    //（PreferenceLoader entry 行标签不支持本地化，那边直接写中文名）
+    NSString *lang = [NSLocale preferredLanguages].firstObject;
+    self.title = [lang hasPrefix:@"zh"] ? @"光感深色" : @"SenseDark";
 }
 
 - (NSArray *)specifiers

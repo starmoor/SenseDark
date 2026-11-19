@@ -1,4 +1,4 @@
-# SenseDark
+# SenseDark（光感深色）
 
 Switch the system Light/Dark appearance automatically from the **ambient light sensor** — a tweak for roothide jailbroken iPhones.
 
@@ -52,7 +52,7 @@ Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0
 
 ## 中文说明
 
-环境光自动切换系统深浅色外观的 roothide 越狱插件。
+**光感深色（SenseDark）**——环境光自动切换系统深浅色外观的 roothide 越狱插件。
 
 无独立设置面板——直接集成进**设置 → 显示与亮度 → 自动 → 选项**：在系统的"日落到日出/自定义时段"之外新增第三项**「根据环境光」**，选中即在原生页面内展开配置组（浅色/深色阈值、切换延迟、采样间隔、手动切换暂停、实时环境光读数），界面为中/英/俄三语。设置里另有指引页，可一键跳转到显示与亮度。
 
