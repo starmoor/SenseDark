@@ -20,7 +20,10 @@ static NSString *const kRadioCheckedKey = @"radioGroupCheckedSpecifier";
 
 static NSString *SDLoc(NSString *zh, NSString *en, NSString *ru)
 {
-    NSString *lang = [NSLocale preferredLanguages].firstObject;
+    // 语言判定走 dispatch_once 缓存：本函数在实时 lux 的 1s 轮询路径上（FormatLiveLux）
+    static NSString *lang;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lang = [NSLocale preferredLanguages].firstObject; });
     if ([lang hasPrefix:@"zh"]) return zh;
     if ([lang hasPrefix:@"ru"]) return ru;
     return en;

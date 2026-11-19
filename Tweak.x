@@ -14,7 +14,7 @@
 //   - 手动切换（CC/设置）→ 暂停自动，解锁恢复；锁屏/灭屏 → 停传感器，解锁恢复
 // 只注入 SpringBoard（SenseDark.plist）。Preferences 侧见 SenseDarkSettings.x。
 
-#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零足迹。验收/排障时打开
+#define SD_DIAG 0         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零足迹。验收/排障时打开
 
 #define SDLOG_TAG_PREFIX "sb"
 #define SDLOG_SOCKET 1 // 裸 socket GET 到 Mac（监听 python3 -m http.server 8080）

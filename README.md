@@ -25,7 +25,10 @@ roothide Bootstrap / roothide Dopamine (arm64e package). Install the `.deb` via 
 
 ```bash
 git clone https://github.com/starmoor/SenseDark && cd SenseDark
+# roothide (default)
 THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
+# rootless
+THEOS=~/theos-roothide make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 ```
 
 Built with the [roothide theos fork](https://github.com/roothide/theos) — the mainline theos has no roothide scheme.
@@ -46,9 +49,8 @@ Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes
 | `SDALSClient.h` | ALS HID client — `IOHIDEventSystemClient` via `dlsym`, vendor page `0xff00`/usage 4 |
 | `SDLog.h` | Async diagnostics (CFPreferences channel + optional socket probe), fully compiled out when `SD_DIAG=0` |
 | `SenseDarkPrefs.m` | Guide pane bundle (PreferenceLoader entry) — one-tap jump into Display & Brightness |
-| `artwork/` | Icon sources — SVG + `make-icon.sh` (qlmanage renders, ImageMagick resizes); store sizes 1024/256/128, Settings row icon ships in the bundle |
 
-Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0 for release builds.
+Both `SD_DIAG` switches default to **0** (release, zero footprint); set to 1 to enable the diagnostics channel while debugging.
 
 ## 中文说明
 

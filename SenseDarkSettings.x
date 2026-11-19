@@ -10,7 +10,7 @@
 #import <substrate.h>
 #include <string.h>
 
-#define SD_DIAG 1 // 诊断开关：1=关键事件写 SD_DEBUG_DOMAIN（st- 前缀）；0=零足迹。验收/排障时打开
+#define SD_DIAG 0 // 诊断开关：1=关键事件写 SD_DEBUG_DOMAIN（st- 前缀）；0=零足迹。验收/排障时打开
 
 #define SDLOG_TAG_PREFIX "st"
 #include "SDLog.h"
