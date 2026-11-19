@@ -15,7 +15,7 @@
 #define SD_DIAG 0
 #endif
 
-#define SD_VERSION "0.1.0-36"
+#define SD_VERSION "0.1.0-37"
 
 #if SD_DIAG
 

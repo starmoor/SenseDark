@@ -4,6 +4,8 @@
 #import <objc/message.h>
 #import <substrate.h>
 #include <notify.h>
+#include <stdio.h>
+#include <unistd.h>
 
 // SenseDark（SB 侧）：环境光 → 系统深浅色自动切换
 // 机制参考 skittyblock/LightsOut(GPLv3)，实现全部重写：
@@ -385,17 +387,30 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
     %init(UISUserInterfaceStyleMode = NSClassFromString(@"UISUserInterfaceStyleMode"),
           CSCoverSheetViewController = NSClassFromString(@"CSCoverSheetViewController"));
 
-    // roothide：dpkg 装不进 trustcache（Sileo 才注册），借 libjailbreak 导出 API 自注册；
-    // 目录级注册顺便覆盖本 tweak + prefs 副本，respring 后由 SB 引导注入恢复全机
+    // dpkg 安装不进 trustcache（Sileo 才注册），借 libjailbreak 导出 API 自注册；
+    // 目录级注册顺便覆盖本 tweak + prefs 副本，respring 后由 SB 引导注入恢复全机。
+    // 路径双适配：roothide 的 SB 视图里就是 /usr/...；rootless 在 /var/jb 符号链接下，
+    // 按存在性选择——roothide 设备上 /var/jb 分支永远走不到
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         void *h = dlopen("/basebin/libjailbreak.dylib", RTLD_NOW);
         if (!h) return;
         int (*add_file)(const char *) = dlsym(h, "jb_trustcache_add_file");
         int (*add_dir)(const char *) = dlsym(h, "jb_trustcache_add_directory");
         if (!add_file || !add_dir) return;
-        add_file("/usr/lib/TweakInject/SenseDark.dylib");
-        add_dir("/usr/lib/TweakInject");
-        add_dir("/Library/PreferenceBundles");
+        static const char *rel[] = {
+            "/usr/lib/TweakInject/SenseDark.dylib",
+            "/usr/lib/TweakInject",
+            "/Library/PreferenceBundles",
+        };
+        char path[256];
+        for (size_t i = 0; i < sizeof(rel) / sizeof(rel[0]); i++) {
+            if (access(rel[i], F_OK) == 0) {
+                snprintf(path, sizeof(path), "%s", rel[i]);
+            } else {
+                snprintf(path, sizeof(path), "/var/jb%s", rel[i]);
+            }
+            (i == 0 ? add_file : add_dir)(path);
+        }
     });
 
     ReconcileSensor();

@@ -16,34 +16,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ldid
-        run: brew install ldid
+      - name: Install dependencies
+        run: brew install -q ldid dpkg
 
-      - name: Setup Theos (roothide fork)
+      - name: Setup Theos (roothide fork; also provides the rootless scheme)
         run: |
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
           git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
 
       - name: Build roothide package
-        env:
-          THEOS: ${{ github.workspace }}/../theos
         run: |
           export THEOS="$HOME/theos"
           make clean
           make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
+          mkdir -p dist
+          cp packages/*.deb "dist/$(basename packages/*.deb .deb)_roothide.deb"
 
       - name: Build rootless package
         run: |
           export THEOS="$HOME/theos"
           make clean
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          cp packages/*.deb "dist/$(basename packages/*.deb .deb)_rootless.deb"
 
       - name: List built packages
-        run: ls -lh packages/*.deb
+        run: ls -lh dist/
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: packages/*.deb
+          files: dist/*.deb
           generate_release_notes: true
