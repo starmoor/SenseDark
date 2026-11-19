@@ -8,4 +8,4 @@ Author: starmoor
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader
 Depiction: https://repo.rusti.cc/
-SileoDepiction: https://repo.rusti.cc/ios/depiction/com.starmoor.sensedark/depiction.json
+SileoDepiction: https://repo.rusti.cc/ios/depiction/com.starmoor.sensedark/depiction.json?v=7
