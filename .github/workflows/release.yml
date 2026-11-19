@@ -31,14 +31,16 @@ jobs:
           make clean
           make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
           mkdir -p dist
-          cp packages/*.deb "dist/$(basename packages/*.deb .deb)_roothide.deb"
+          deb=$(ls -t packages/*.deb | head -1)
+          cp "$deb" "dist/$(basename "$deb" .deb)_roothide.deb"
 
       - name: Build rootless package
         run: |
           export THEOS="$HOME/theos"
           make clean
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
-          cp packages/*.deb "dist/$(basename packages/*.deb .deb)_rootless.deb"
+          deb=$(ls -t packages/*.deb | head -1)
+          cp "$deb" "dist/$(basename "$deb" .deb)_rootless.deb"
 
       - name: List built packages
         run: ls -lh dist/
