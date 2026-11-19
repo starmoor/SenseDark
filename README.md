@@ -2,6 +2,8 @@
 
 Switches the system Light/Dark appearance automatically based on the ambient light sensor. A tweak for roothide jailbroken iPhones.
 
+<p><img src="docs/screenshot.jpg" width="320" alt="Display &amp; Brightness → Automatic → Options with the Ambient Light row selected, live lux readout and threshold sliders"></p>
+
 The configuration lives right in the native appearance settings: **Settings → Display & Brightness → Automatic → Options** gains a third choice, *Ambient Light*, next to the system's *Sunset to Sunrise* / *Custom Schedule*. Selecting it expands an inline group with the light/dark thresholds, switch delay, sampling interval, manual-override behavior and a live lux readout. There is also a small guide pane under Settings that jumps straight to Display & Brightness.
 
 中文说明见[下方](#中文说明)。
