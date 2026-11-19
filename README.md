@@ -2,8 +2,6 @@
 
 Switches the system Light/Dark appearance automatically based on the ambient light sensor. A tweak for roothide jailbroken iPhones.
 
-<p><img src="docs/screenshot-1.jpg" width="320" alt="Display &amp; Brightness → Automatic → Options with the Ambient Light row selected, live lux readout and threshold sliders"> <img src="docs/screenshot-2.jpg" width="320" alt="The switch delay, sampling interval, low-power strategy and manual-switch pause rows"></p>
-
 The configuration lives right in the native appearance settings: **Settings → Display & Brightness → Automatic → Options** gains a third choice, *Ambient Light*, next to the system's *Sunset to Sunrise* / *Custom Schedule*. Selecting it expands an inline group with the light/dark thresholds, switch delay, sampling interval, manual-override behavior and a live lux readout. There is also a small guide pane under Settings that jumps straight to Display & Brightness.
 
 中文说明见[下方](#中文说明)。
@@ -82,3 +80,9 @@ Both `SD_DIAG` switches default to 0; set them to 1 to turn on the diagnostics c
 内存占用：插件不新建进程，三个二进制分别映射进 SpringBoard（常驻）、设置 App（运行时）和 PreferenceLoader 按需加载的指引页。按发布包 0.1.0-39 的段表实测（16KB 页）：每个 Mach-O 的脏页（`__DATA`+`__DATA_CONST`）都只有 2 页共 32KB，代码段是磁盘文件的只读映射，内存吃紧时系统直接丢弃、用到再读回。真正常驻的只有 SpringBoard 里的 32KB 脏页加 48KB 文件映射。运行期的零散对象（HID 客户端、防抖定时器、通知观察者）在 iOS 上没有工具能从进程外测到单个 dylib 的堆，只能给量级估计：几十 KB。
 
 Sileo / Zebra 添加源 `https://repo.rusti.cc/ios/`——源内并列 `SenseDark (roothide)` 与 `SenseDark (rootless)` 两个包，按越狱类型装对应的；或从 GitHub Releases 下载 deb 手动安装。在 iOS 17.2（roothide Bootstrap）上实测开发。支持 roothide 与 rootless 两种打包 scheme（roothide 实测，rootless 由 CI 构建但未上机）；CI 在推送 `v*` 标签时自动出两种包并发 GitHub Release。
+
+---
+
+## Screenshot / 示例截图
+
+<p><img src="docs/screenshot-1.jpg" width="320" alt="Display &amp; Brightness → Automatic → Options with the Ambient Light row selected, live lux readout and threshold sliders"> <img src="docs/screenshot-2.jpg" width="320" alt="The switch delay, sampling interval, low-power strategy and manual-switch pause rows"></p>
