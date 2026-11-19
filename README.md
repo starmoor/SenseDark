@@ -46,6 +46,7 @@ Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes
 | `SDALSClient.h` | ALS HID client — `IOHIDEventSystemClient` via `dlsym`, vendor page `0xff00`/usage 4 |
 | `SDLog.h` | Async diagnostics (CFPreferences channel + optional socket probe), fully compiled out when `SD_DIAG=0` |
 | `SenseDarkPrefs.m` | Guide pane bundle (PreferenceLoader entry) — one-tap jump into Display & Brightness |
+| `artwork/` | Icon sources — SVG + `make-icon.sh` (qlmanage renders, ImageMagick resizes); store sizes 1024/256/128, Settings row icon ships in the bundle |
 
 Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0 for release builds.
 

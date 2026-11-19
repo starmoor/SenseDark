@@ -1,6 +1,6 @@
 Package: com.starmoor.sensedark
 Name: SenseDark
-Version: 0.1.0-31
+Version: 0.1.0-32
 Architecture: iphoneos-arm64e
 Description: Switch system dark mode automatically based on ambient light sensor
 Maintainer: starmoor

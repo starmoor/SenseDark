@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- SenseDark：控制中心「外观」图标变形——左半填充圆保留本体，右上三道太阳光线表环境光 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#131A3D"/>
+      <stop offset="1" stop-color="#05060D"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <!-- 本体：圆 + 左半填充（CC 外观图标的白色版） -->
+  <path d="M 512 232 A 280 280 0 0 0 512 792 Z" fill="#FFFFFF"/>
+  <circle cx="512" cy="512" r="280" fill="none" stroke="#FFFFFF" stroke-width="52"/>
+  <!-- 变形：右上三道太阳光线（环境光进入） -->
+  <g stroke="#FFD60A" stroke-width="56" stroke-linecap="round">
+    <line x1="850.1" y1="421.4" x2="927.3" y2="400.7"/>
+    <line x1="759.5" y1="264.5" x2="816.1" y2="207.9"/>
+    <line x1="602.6" y1="173.9" x2="623.3" y2="96.7"/>
+  </g>
+</svg>
