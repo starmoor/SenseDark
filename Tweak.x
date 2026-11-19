@@ -231,8 +231,7 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 
 #pragma mark - 通知
 
-static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
-                             const void *obj, CFDictionaryRef ui)
+static void ReloadPrefsLiveAsync(BOOL isStartup)
 {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         NSDictionary *live = CopyLivePrefsDict();
@@ -241,18 +240,28 @@ static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
             int oldMode = gScheduleMode;
             BOOL oldEnabled = gEnabled;
             ApplyPrefsDict(live);
-            if (gScheduleMode == 3 && oldMode != 3) {
+            if (!isStartup && gScheduleMode == 3 && oldMode != 3) {
                 gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
             }
             if (gInterval != oldInterval && SDALSRunning) SensorRestart();
             if (gEnabled != oldEnabled || (AmbientActive() && !SDALSRunning)) {
                 if (AmbientActive() && !gScreenOff) SensorStart();
                 else if (!gEnabled) SensorStop();
+            } else if (!AmbientActive() && SDALSRunning) {
+                SensorStop();
             }
-            PingFmt("sd-prefs-reloaded?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d",
+            PingFmt(isStartup
+                    ? "sd-prefs-boot?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d"
+                    : "sd-prefs-reloaded?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d",
                     gEnabled, gScheduleMode, gAutomaticOn, gUpLux, gDownLux, gSwitchDelay, gInterval);
         });
     });
+}
+
+static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                             const void *obj, CFDictionaryRef ui)
+{
+    ReloadPrefsLiveAsync(NO);
 }
 
 // com.apple.iokit.hid.displayStatus 灭/亮都会发，无 payload；
@@ -382,6 +391,9 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
     });
 
     if (AmbientActive()) SensorStart();
+    // 异步从 cfprefsd 拉取真实偏好：roothide 下 SB ctor 直读磁盘 plist 可能失败回退默认值，
+    // 异步拉取不阻塞 SB 启动且确保 respring 后立即恢复用户真实的 upLux/downLux/interval。
+    ReloadPrefsLiveAsync(YES);
 
 #if SD_PROBE_SWITCH
     // 首轮上机验证：12s 后自动翻转一次系统外观，2s 后回报是否真的切过去
