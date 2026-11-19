@@ -1,4 +1,5 @@
-// 共享 ALS HID 客户端（SB 常驻采样 / Settings 选项页实时显示，同一套 dlsym + 订阅管线）
+// ALS HID 客户端（SenseDark.dylib / SpringBoard 专用；Settings 侧实时读数走 SB 发布的
+// notify state，绝不另开本地订阅——两进程抢 ReportInterval 会互相脱节）
 // 符号全部 dlsym（值取自 Apple IOHIDEventTypes.h：type 12=ALS，Level 字段=12<<16），
 // 不链私有 tbd；匹配 PrimaryUsagePage 0xff00（Apple vendor-defined）/ PrimaryUsage 4（ALS）。
 //
@@ -36,7 +37,7 @@ static CFRunLoopRef SDALSRunLoop;
 
 static BOOL SDALSResolveSyms(void)
 {
-    static BOOL resolved = NO, ok = NO;
+    static BOOL ok = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SDALS_ClientCreate = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
@@ -52,9 +53,8 @@ static BOOL SDALSResolveSyms(void)
         ok = SDALS_ClientCreate && SDALS_ClientSetMatching && SDALS_ClientCopyServices &&
              SDALS_ServiceSetProperty && SDALS_ClientSchedule && SDALS_ClientRegisterCallback &&
              SDALS_EventGetType && SDALS_EventGetIntegerValue;
-        resolved = YES;
     });
-    if (!ok) SDALS_DIAG("als-syms-missing?create=%d", resolved && SDALS_ClientCreate != NULL);
+    if (!ok) SDALS_DIAG("als-syms-missing");
     return ok;
 }
 

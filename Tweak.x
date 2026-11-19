@@ -5,33 +5,31 @@
 #import <substrate.h>
 #include <notify.h>
 
-// SenseDark：环境光 → 系统深浅色自动切换（DarkModeBuddy 的 iOS 版）
+// SenseDark（SB 侧）：环境光 → 系统深浅色自动切换
 // 机制参考 skittyblock/LightsOut(GPLv3)，实现全部重写：
 //   - ALS 订阅：见 SDALSClient.h（IOHIDEventSystemClient 匹配 0xff00/4，dlsym 不链私有 tbd）
-//   - 切换：UIKit 私有类 UISUserInterfaceStyleMode setModeValue:(1=浅 2=深)
+//   - 切换：UIKit 私有类 UISUserInterfaceStyleMode setModeValue:(1=浅 2=深)；
+//     原生"自动"在场时走 setOverride: 保持开关不被系统弹回
 //   - 滞回：lux >= upLux 切浅、lux <= downLux 切深（upLux > downLux，防临界抖动）
 //   - 手动切换（CC/设置）→ 暂停自动，解锁恢复；锁屏/灭屏 → 停传感器，解锁恢复
-// 只注入 SpringBoard（SenseDark.plist）。
+// 只注入 SpringBoard（SenseDark.plist）。Preferences 侧见 SenseDarkSettings.x。
 
-#define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
-#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
+#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零足迹。验收/排障时打开
 
 #define SDLOG_TAG_PREFIX "sb"
 #define SDLOG_SOCKET 1 // 裸 socket GET 到 Mac（监听 python3 -m http.server 8080）
 #include "SDLog.h"
+#include "SDCommon.h"
 #include "SDALSClient.h"
-
-static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.nx.sensedark.plist";
-static NSString *const kPrefsChanged = @"com.nx.sensedark.prefschanged";
 
 #pragma mark - 状态
 
 static BOOL gEnabled = YES;
-static int gUpLux = 25;   // >= upLux 切浅
-static int gDownLux = 10; // <= downLux 切深
-static int gInterval = 3; // 采样间隔，秒
-static int gSwitchDelay = 2; // 切换防抖：越限后持续满足该秒数才切（0=立即）
-static BOOL gPauseOnManual = YES;
+static int gUpLux = SDDEF_UP;    // >= upLux 切浅
+static int gDownLux = SDDEF_DOWN; // <= downLux 切深
+static int gInterval = SDDEF_INTERVAL; // 采样间隔，秒
+static int gSwitchDelay = SDDEF_DELAY; // 切换防抖：越限后持续满足该秒数才切（0=立即）
+static BOOL gPauseOnManual = SDDEF_PAUSE;
 static int gScheduleMode = 0; // 0=未选(按面板开关走) 1=日落 2=自定义 3=环境光（选项页第三项写入）
 static int gAutomaticOn = 0;  // 系统显示与亮度页"自动"开关镜像（Settings 侧写入）
 
@@ -58,31 +56,33 @@ static void SensorRestart(void) { SensorStop(); SensorStart(); }
 
 static void ApplyPrefsDict(NSDictionary *p)
 {
-    gEnabled = [p[@"enabled"] ?: @YES boolValue];
-    gUpLux = [p[@"upLux"] ?: @25 intValue];
-    gDownLux = [p[@"downLux"] ?: @10 intValue];
-    gInterval = [p[@"interval"] ?: @3 intValue];
-    gSwitchDelay = [p[@"switchDelay"] ?: @2 intValue];
-    gPauseOnManual = [p[@"pauseOnManual"] ?: @YES boolValue];
-    gScheduleMode = [p[@"scheduleMode"] ?: @0 intValue];
-    gAutomaticOn = [p[@"automaticOn"] ?: @0 intValue];
+    gEnabled = [p[@SDKEY_ENABLED] ?: @SDDEF_ENABLED boolValue];
+    gUpLux = [p[@SDKEY_UP] ?: @SDDEF_UP intValue];
+    gDownLux = [p[@SDKEY_DOWN] ?: @SDDEF_DOWN intValue];
+    gInterval = [p[@SDKEY_INTERVAL] ?: @SDDEF_INTERVAL intValue];
+    gSwitchDelay = [p[@SDKEY_DELAY] ?: @SDDEF_DELAY intValue];
+    gPauseOnManual = [p[@SDKEY_PAUSE] ?: @SDDEF_PAUSE boolValue];
+    gScheduleMode = [p[@SDKEY_SCHEDMODE] ?: @0 intValue];
+    gAutomaticOn = [p[@SDKEY_AUTOON] ?: @0 intValue];
     if (gInterval < 1) gInterval = 1;
     if (gSwitchDelay < 0) gSwitchDelay = 0;
     if (gDownLux >= gUpLux) gDownLux = (gUpLux > 2 ? gUpLux - 2 : 0); // 低亮度保底滞回，不减成负数
     gPendingMode = 0;
 }
 
-// ctor 阶段专用：直接读 plist 文件，禁止同步 cfprefsd XPC（防 SB 启动卡死）
+// ctor 阶段专用：直读 plist 文件抢一个早期初值（禁止同步 cfprefsd XPC，防 SB 启动卡死）。
+// roothide 下此读取可能失败静默回退默认值——%ctor 末尾的 ReloadPrefsLiveAsync(YES)
+// 会用 cfprefsd 真值覆盖纠正（0.1.0-29 根因修复），此处只求"启动头几秒别完全瞎"。
 static void LoadPrefs(void)
 {
-    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@SD_PREFS_PATH] ?: @{};
     ApplyPrefsDict(p);
 }
 
 // 运行期跨进程同步专用：从 cfprefsd 内存直读，解决 CFPreferences 异步落盘导致读旧值竞态
 static NSDictionary *CopyLivePrefsDict(void)
 {
-    CFStringRef domain = CFSTR("com.nx.sensedark");
+    CFStringRef domain = CFSTR(SD_PREFS_DOMAIN);
     CFPreferencesAppSynchronize(domain);
     CFDictionaryRef cfDict = CFPreferencesCopyMultiple(NULL, domain,
                                                        kCFPreferencesCurrentUser,
@@ -91,7 +91,7 @@ static NSDictionary *CopyLivePrefsDict(void)
         NSDictionary *d = CFBridgingRelease(cfDict);
         if (d.count > 0) return d;
     }
-    return [NSDictionary dictionaryWithContentsOfFile:kPrefsPath] ?: @{};
+    return [NSDictionary dictionaryWithContentsOfFile:@SD_PREFS_PATH] ?: @{};
 }
 
 // 环境光调度是否在场：面板开关=总闸。mode 3=接管；mode 1/2=系统调度，退场；
@@ -103,6 +103,17 @@ static BOOL AmbientActive(void)
     if (gScheduleMode == 3) return YES;
     if (gScheduleMode == 1 || gScheduleMode == 2) return NO;
     return gAutomaticOn == 0;
+}
+
+// 传感器在线状态收敛到唯一不变式：环境光在场且屏亮 → 必在跑；否则必停。
+// 所有偏好重载路径都只调它，杜绝"切离模式后传感器漏停"这类补丁式分支边角。
+static void ReconcileSensor(void)
+{
+    if (AmbientActive() && !gScreenOff) {
+        if (!SDALSRunning) SensorStart();
+    } else if (SDALSRunning) {
+        SensorStop();
+    }
 }
 
 #pragma mark - 切换
@@ -198,7 +209,7 @@ static void PublishLiveLux(long long lux)
     static int tok = -1;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        notify_register_check("com.nx.sensedark.lux", &tok);
+        notify_register_check(SD_NOTE_LUX, &tok);
     });
     if (tok >= 0) {
         // 存 lux + 1，使 0 表示“尚未上报”，>=1 表示真实 lux = state - 1
@@ -231,6 +242,9 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 
 #pragma mark - 通知
 
+// cfprefsd 后台拉真值 → 主线程重放偏好并收敛传感器状态。
+// isStartup=YES（%ctor 末尾）：roothide 下 ctor 直读 plist 可能失败回退默认值，
+// 靠这次拉取纠正；且不清手动暂停（开机本就是干净状态）。
 static void ReloadPrefsLiveAsync(BOOL isStartup)
 {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
@@ -238,18 +252,12 @@ static void ReloadPrefsLiveAsync(BOOL isStartup)
         dispatch_async(dispatch_get_main_queue(), ^{
             int oldInterval = gInterval;
             int oldMode = gScheduleMode;
-            BOOL oldEnabled = gEnabled;
             ApplyPrefsDict(live);
             if (!isStartup && gScheduleMode == 3 && oldMode != 3) {
                 gPausedByManual = NO; // 新切到“根据环境光”时清掉手动暂停，立即生效
             }
-            if (gInterval != oldInterval && SDALSRunning) SensorRestart();
-            if (gEnabled != oldEnabled || (AmbientActive() && !SDALSRunning)) {
-                if (AmbientActive() && !gScreenOff) SensorStart();
-                else if (!gEnabled) SensorStop();
-            } else if (!AmbientActive() && SDALSRunning) {
-                SensorStop();
-            }
+            ReconcileSensor();
+            if (SDALSRunning && gInterval != oldInterval) SensorRestart();
             PingFmt(isStartup
                     ? "sd-prefs-boot?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d"
                     : "sd-prefs-reloaded?en=%d&m=%d&au=%d&up=%d&dn=%d&dl=%d&iv=%d",
@@ -367,7 +375,7 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
 
     CFNotificationCenterRef dc = CFNotificationCenterGetDarwinNotifyCenter();
     CFNotificationCenterAddObserver(dc, NULL, PrefsChangedNote,
-                                     (CFStringRef)kPrefsChanged, NULL,
+                                     (CFStringRef)@SD_NOTE_PREFS_CHANGED, NULL,
                                      CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(dc, NULL, DisplayNote,
                                      CFSTR("com.apple.iokit.hid.displayStatus"), NULL,
@@ -390,26 +398,8 @@ static void H_DBSSetStyle(id self, SEL _cmd, id mode)
         add_dir("/Library/PreferenceBundles");
     });
 
-    if (AmbientActive()) SensorStart();
-    // 异步从 cfprefsd 拉取真实偏好：roothide 下 SB ctor 直读磁盘 plist 可能失败回退默认值，
-    // 异步拉取不阻塞 SB 启动且确保 respring 后立即恢复用户真实的 upLux/downLux/interval。
+    ReconcileSensor();
     ReloadPrefsLiveAsync(YES);
-
-#if SD_PROBE_SWITCH
-    // 首轮上机验证：12s 后自动翻转一次系统外观，2s 后回报是否真的切过去
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC),
-                   dispatch_get_main_queue(), ^{
-        if (!objc_getClass("UISUserInterfaceStyleMode")) return;
-        BOOL wasDark = IsDarkNow();
-        PingFmt("sd-testswitch?wasdark=%d", wasDark);
-        if (SetStyle(wasDark ? 1 : 2)) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
-                           dispatch_get_main_queue(), ^{
-                PingFmt("sd-testswitch-result?wasdark=%d&nowdark=%d", wasDark, IsDarkNow());
-            });
-        }
-    });
-#endif
 }
 
 %dtor { SensorStop(); }

@@ -5,9 +5,20 @@
 // 铁律（0.1.0-20 白屏教训）：绝不在调用线程同步写 cfprefsd——一律后台块内单次同步写；
 // ctor 零 XPC。'~' 前缀 key = 固定复写（高频流式值防 debug plist 无限膨胀）。
 //
-// 用法：先 #define SD_DIAG（0/1）、可选 SDLOG_TAG_PREFIX / SDLOG_SOCKET / SDLOG_SOCKET_HOST，再 #include。
+// SD_DIAG=0 时实现整体编译剔除（Ping/PingFmt 宏化为空语句），诊断字符串零残留。
+// 用法：先 #define SD_DIAG（0/1）、可选 SDLOG_TAG_PREFIX / SDLOG_SOCKET / SDLOG_SOCKET_HOST，
+// 再 #include。与 control 的 Version 保持同步。
 
 #pragma once
+
+#ifndef SD_DIAG
+#define SD_DIAG 0
+#endif
+
+#define SD_VERSION "0.1.0-30"
+
+#if SD_DIAG
+
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <Foundation/Foundation.h>
@@ -21,8 +32,6 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
-
-#define SD_VERSION "0.1.0-28"
 
 #ifndef SDLOG_TAG_PREFIX
 #define SDLOG_TAG_PREFIX "sd"
@@ -42,7 +51,6 @@ static dispatch_once_t SDLogOnceToken;
 
 static void Ping(const char *tag)
 {
-    if (!SD_DIAG) return; // 常量分支，编译期消除；运行零开销
     dispatch_once(&SDLogOnceToken, ^{
         time_t now = time(NULL);
         struct tm tmv;
@@ -73,7 +81,7 @@ static void Ping(const char *tag)
         CFPreferencesAppSynchronize(CFSTR("com.nx.sensedark.debug"));
     });
 
-#if SDLOG_SOCKET && SD_DIAG // 诊断关闭时彻底编译剔除，字符串不进发布二进制
+#if SDLOG_SOCKET
     char req[384];
     snprintf(req, sizeof(req), "GET /%s?pid=%d HTTP/1.0\r\nHost: %s\r\n\r\n",
              tag, getpid(), SDLOG_SOCKET_HOST);
@@ -95,7 +103,6 @@ static void Ping(const char *tag)
 
 static void PingFmt(const char *fmt, ...)
 {
-    if (!SD_DIAG) return;
     char tag[256];
     va_list ap;
     va_start(ap, fmt);
@@ -103,3 +110,10 @@ static void PingFmt(const char *fmt, ...)
     va_end(ap);
     Ping(tag);
 }
+
+#else // !SD_DIAG：零足迹空操作
+
+#define Ping(...)    ((void)0)
+#define PingFmt(...) ((void)0)
+
+#endif

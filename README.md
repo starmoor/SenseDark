@@ -34,6 +34,20 @@ Built with the [roothide theos fork](https://github.com/roothide/theos) — the 
 
 Developed and verified on **iOS 17.2 (roothide Bootstrap)**. The private classes and PSSpecifier machinery used here exist on other iOS 15–17 versions, but only 17.2 is tested.
 
+## Code layout
+
+| File | Role |
+| --- | --- |
+| `Tweak.x` | SpringBoard side — ALS sampling, hysteresis/debounce, appearance switching, prefs hot-reload |
+| `SenseDarkSettings.x` | Preferences side — hooks that inject the third radio option into the native Options page |
+| `SDCommon.h` | Cross-process contract: prefs domain, darwin notification names, keys, defaults (single source) |
+| `SDAmbientPanel.h` | The inline ambient config group — localization, prefs I/O, live lux readout, specifier construction |
+| `SDPSSpec.h` | Private `PSSpecifier`/`PSListController` runtime helpers (dynamically probed, no private headers) |
+| `SDALSClient.h` | ALS HID client — `IOHIDEventSystemClient` via `dlsym`, vendor page `0xff00`/usage 4 |
+| `SDLog.h` | Async diagnostics (CFPreferences channel + optional socket probe), fully compiled out when `SD_DIAG=0` |
+
+Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0 for release builds.
+
 ## 中文说明
 
 环境光自动切换系统深浅色外观的 roothide 越狱插件。
