@@ -15,7 +15,7 @@ Instead of a separate preference panel, SenseDark integrates directly into the n
 - **Manual override**: changing appearance manually in Control Center/Settings pauses automation until the next unlock
 - Screen off → sensor stops; unlock → resumes
 
-Mechanism references skittyblock/LightsOut (GPLv3); the implementation is written from scratch with no code copied.
+The core pipeline — ALS subscription via `IOHIDEventSystemClient` (vendor page `0xff00`/usage 4, `ReportInterval` sampling), threshold hysteresis, manual-switch pause, screen-off pause, and switching via `UISUserInterfaceStyleMode` — follows the approach of skittyblock/LightsOut (GPLv3). The native Options-page integration, coexistence with the system *Automatic* schedule (`setOverride:`), time-based debounce, live lux readout, and roothide support are original. No code copied.
 
 ## Install
 
@@ -59,6 +59,6 @@ Both `SD_DIAG` switches default to **1** in the repo (diagnostics on); flip to 0
 - 越限需持续满足设定的秒数才切换，瞬时阴影不误触
 - 控制中心/设置手动切外观后暂停自动，下次解锁恢复
 - 灭屏停采样，解锁恢复
-- 机制参考 skittyblock/LightsOut（GPLv3），实现全部重写，无代码复制
+- 核心管线（`IOHIDEventSystemClient` 订阅环境光、双阈值滞回、手动切换暂停、灭屏停采样、`UISUserInterfaceStyleMode` 切换）参考 skittyblock/LightsOut（GPLv3）；原生选项页集成、与系统「自动」调度共存（`setOverride:`）、时间防抖、实时 lux 读数、roothide 适配为本项目原创；实现全部重写，无代码复制
 
 在 iOS 17.2（roothide Bootstrap）实测开发；构建需 [roothide theos fork](https://github.com/roothide/theos)。
