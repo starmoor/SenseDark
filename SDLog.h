@@ -22,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SD_VERSION "0.1.0-27"
+#define SD_VERSION "0.1.0-28"
 
 #ifndef SDLOG_TAG_PREFIX
 #define SDLOG_TAG_PREFIX "sd"

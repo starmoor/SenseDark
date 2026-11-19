@@ -8,11 +8,10 @@
 #include <string.h>
 #include <unistd.h>
 
-#define SD_DIAG 0 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销
+#define SD_DIAG 1 // 诊断开关：1=关键事件写 com.nx.sensedark.debug（st- 前缀）；0=零开销。验收/排障时打开
 
 #define SDLOG_TAG_PREFIX "st"
 #include "SDLog.h"
-#include "SDALSClient.h"
 
 #pragma mark - 常量、多语言与偏好读写（com.nx.sensedark 域）
 
@@ -160,6 +159,9 @@ static IMP SuperIMPFor(Class c, SEL sel)
 }
 
 #pragma mark - 实时环境光监测（仅在“选项”页选中“根据环境光”且页面可见时运行，离开即停）
+// 显示的就是 SpringBoard 用来做切换决策的同一串数（SB 每个采样事件发布 notify state，
+// 此处每秒轮询）——绝不另开本地 HID 订阅：0.5s 本地读数与 SB 采样流不是同一串数，
+// 短暂越限本地看不见/决策照样发生，且两进程会打架抢传感器的 ReportInterval。
 
 static long long sLiveLux = -1; // -1=尚未读到
 static __weak id sLiveController = nil;
@@ -201,19 +203,6 @@ static void OnLiveLuxSample(long long lux)
     }
 }
 
-static void SettingsHIDCallback(void *target, void *refcon, void *queue, void *event)
-{
-    long long lux;
-    if (!SDALSEventLux(event, &lux)) return;
-    OnLiveLuxSample(lux);
-}
-
-// 0.5 秒快速响应，便于实时观察微调
-static BOOL TryStartLocalHID(void)
-{
-    return SDALSStart(500000, SettingsHIDCallback);
-}
-
 static void PollSpringBoardLuxOnce(void)
 {
     if (sLuxNotifyToken < 0) {
@@ -228,7 +217,6 @@ static void PollSpringBoardLuxOnce(void)
 
 static void StopLiveLuxMonitor(void)
 {
-    SDALSStop();
     if (sNotifyPollTimer) {
         dispatch_source_cancel(sNotifyPollTimer);
         sNotifyPollTimer = nil;
@@ -241,15 +229,6 @@ static void StartLiveLuxMonitor(id controller)
     // 先读取一次 SpringBoard 缓存的最新值，进页面瞬间即可显示数字而非空白
     PollSpringBoardLuxOnce();
 
-    if (TryStartLocalHID()) {
-        if (sNotifyPollTimer) {
-            dispatch_source_cancel(sNotifyPollTimer);
-            sNotifyPollTimer = nil;
-        }
-        return;
-    }
-
-    // 兜底：若 Settings 进程拿不到本地 HID 服务，每秒读一次 SpringBoard 发布的 notify state
     if (!sNotifyPollTimer) {
         sNotifyPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(sNotifyPollTimer, DISPATCH_TIME_NOW,

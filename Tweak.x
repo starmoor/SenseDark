@@ -14,7 +14,7 @@
 // 只注入 SpringBoard（SenseDark.plist）。
 
 #define SD_PROBE_SWITCH 0 // 首轮上机验证用：respring 后 12s 自动翻转一次外观并回报结果（已验证通过，关）
-#define SD_DIAG 0         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
+#define SD_DIAG 1         // 诊断开关：1=CFPreferences 日志+socket 探针全开（key 前缀 sb-）；0=零开销。验收/排障时打开
 
 #define SDLOG_TAG_PREFIX "sb"
 #define SDLOG_SOCKET 1 // 裸 socket GET 到 Mac（监听 python3 -m http.server 8080）
@@ -215,9 +215,11 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
     PublishLiveLux(lux);
 
 #if SD_DIAG
-    // 探针流：变化 >=10 或每第 30 个事件回报一次（固定 key 复写，防 debug plist 无限膨胀）
+    // 探针流：变化 >=10、贴近任一阈值（±3）、或每第 30 个事件回报一次（固定 key 复写，防膨胀）。
+    // 贴阈值必记：短促越限（如 8→2）变化不足 10 也会触发切换，不记就无法解释"显示 5 却切了"
     gLuxEventCount++;
-    if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1) {
+    if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1 ||
+        lux <= gDownLux + 3 || lux >= gUpLux - 3) {
         gLastPingLux = lux;
         PingFmt("~lux=%lld", lux); // ~ 前缀=固定 key 复写模式
     }
