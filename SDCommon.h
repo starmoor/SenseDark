@@ -12,7 +12,9 @@
 #define SD_NOTE_LUX           "com.starmoor.sensedark.lux"          // SB 每次采样发布 notify state（lux+1，0=尚未上报）
 #define SD_NOTE_STATE         "com.starmoor.sensedark.state"        // SB 运行状态位掩码（零 I/O）
 #define SD_NOTE_RESUME        "com.starmoor.sensedark.resume"       // Settings 点「立即恢复」通知 SB 解除手动暂停
-#define SD_DEBUG_DOMAIN       SD_PREFS_DOMAIN ".debug"              // 诊断日志域（SDLog.h 写）
+#define SD_NOTE_DIAG_DUMP     "com.starmoor.sensedark.diag.dump"    // 按需诊断快照触发通知（CLI/AI → SB）
+#define SD_DEBUG_DOMAIN       SD_PREFS_DOMAIN ".debug"              // 诊断日志/快照域（SDLog.h / ~snapshot 写）
+#define SD_DEBUG_SNAPSHOT_KEY "~snapshot"                           // 按需状态机快照固定键名
 #define SD_GITHUB_URL         "https://github.com/starmoor/SenseDark"
 
 // 版本号比较（"0.1.0-41" 风格）：按非数字分段逐段比大小，段缺按 0。

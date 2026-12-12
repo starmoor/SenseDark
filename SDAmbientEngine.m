@@ -1,0 +1,546 @@
+// SenseDark SpringBoard 核心状态机：
+//   - 偏好加载与热重载（启动直读 plist 兜底 + 后台异步拉 cfprefsd 真值覆盖）
+//   - 滞回 + 防抖 + 低电量策略 + 手动暂停 + 灭屏省电
+//   - UISUserInterfaceStyleMode 切换（原生自动模式下走 setOverride: 保活开关）
+//   - 按需诊断快照（收到 SD_NOTE_DIAG_DUMP 时异步写 SD_DEBUG_DOMAIN/~snapshot）
+
+#import "SDAmbientEngine.h"
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <notify.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SDLOG_TAG_PREFIX "sb"
+#define SDLOG_SOCKET 1
+#include "SDLog.h"
+#include "SDCommon.h"
+#import "SDALSClient.h"
+#import "SDControlCenterBanner.h"
+
+#pragma mark - 运行态
+
+static BOOL gEnabled = YES;
+static double gUpLux = SDDEF_UP;
+static double gDownLux = SDDEF_DOWN;
+static int gInterval = SDDEF_INTERVAL;
+static int gSwitchDelay = SDDEF_DELAY;
+static BOOL gPauseOnManual = SDDEF_PAUSE;
+static int gScheduleMode = 0;   // 0=面板开关 1=日落 2=自定义 3=环境光接管
+static int gAutomaticOn = 0;    // 系统“自动”开关镜像（Settings 侧写入）
+static int gLowPowerPolicy = SDDEF_LP_POLICY;
+static int gLowPowerInterval = SDDEF_LP_INTERVAL;
+
+static BOOL gPausedByManual;
+static BOOL gScreenOff;
+static BOOL gLowPowerMode;
+static BOOL gSwitching;
+static int gRunningInterval;
+
+static long long gLastLux = -1;
+static long long gPendingMode; // 0=无 1=浅 2=深
+static double gPendingSince;
+static NSString *gLastAction = @"boot";
+static time_t gLastActionAt;
+
+#if SD_DIAG
+static long long gLastPingLux = -1;
+static int gLuxEventCount;
+#endif
+
+static void ALSEventCallback(void *target, void *refcon, void *queue, void *event);
+
+double SDMonotonicNow(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static inline int ClampInt(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline double ClampDouble(double v, double lo, double hi)
+{
+    if (!(v == v)) return lo;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void RecordAction(NSString *action)
+{
+    gLastAction = [action copy];
+    gLastActionAt = time(NULL);
+}
+
+static inline BOOL LowPowerPaused(void)
+{
+    return gLowPowerMode && gLowPowerPolicy == SDLP_PAUSE;
+}
+
+static inline int EffectiveIntervalSec(void)
+{
+    if (gLowPowerMode && gLowPowerPolicy == SDLP_SLOW) {
+        return gLowPowerInterval > gInterval ? gLowPowerInterval : gInterval;
+    }
+    return gInterval;
+}
+
+BOOL SDAmbientIsActive(void)
+{
+    if (!gEnabled) return NO;
+    if (gScheduleMode == 3) return YES;
+    if (gScheduleMode == 1 || gScheduleMode == 2) return NO;
+    return gAutomaticOn == 0;
+}
+
+BOOL SDAmbientIsDarkNow(void)
+{
+    return [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
+BOOL SDAmbientShouldSuppressDBSSchedule(void)
+{
+    return (gScheduleMode == 3 && gEnabled);
+}
+
+#pragma mark - 传感器收敛与跨进程状态发布
+
+static void SensorStop(void)
+{
+    SDALSStop();
+    gRunningInterval = 0;
+}
+
+static void SensorStart(void)
+{
+    int iv = EffectiveIntervalSec();
+    if (SDALSStart((uint32_t)iv * 1000000u, ALSEventCallback)) {
+        gRunningInterval = iv;
+    }
+}
+
+static void SensorRestart(void)
+{
+    SensorStop();
+    SensorStart();
+}
+
+static void PublishRuntimeState(void)
+{
+    static int tok = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        notify_register_check(SD_NOTE_STATE, &tok);
+    });
+    if (tok < 0) return;
+    uint64_t bits = 0;
+    if (gPausedByManual) bits |= SDSTATE_PAUSED_MANUAL;
+    if (LowPowerPaused()) bits |= SDSTATE_PAUSED_LP;
+    else if (gLowPowerMode && gLowPowerPolicy == SDLP_SLOW) bits |= SDSTATE_SLOW_LP;
+    notify_set_state(tok, bits);
+}
+
+static void PublishLiveLux(long long lux)
+{
+    static int tok = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        notify_register_check(SD_NOTE_LUX, &tok);
+    });
+    if (tok >= 0) {
+        uint64_t val = (lux >= 0) ? (uint64_t)(lux + 1) : 1;
+        notify_set_state(tok, val);
+    }
+}
+
+static void ReconcileSensor(void)
+{
+    PublishRuntimeState();
+    if (!SDAmbientIsActive()) {
+        gRunningInterval = 0;
+        SDALSDestroy();
+        return;
+    }
+    if (gScreenOff || LowPowerPaused()) {
+        gPendingMode = 0;
+        if (SDALSIsRunning()) SensorStop();
+        return;
+    }
+    int wantInterval = EffectiveIntervalSec();
+    if (!SDALSIsRunning()) {
+        SensorStart();
+    } else if (gRunningInterval != wantInterval) {
+        SensorRestart();
+    }
+}
+
+#pragma mark - 偏好加载与热重载
+
+static void ApplyPrefsDict(NSDictionary *p)
+{
+    gEnabled = [p[@SDKEY_ENABLED] ?: @SDDEF_ENABLED boolValue];
+    gUpLux = ClampDouble([p[@SDKEY_UP] ?: @SDDEF_UP doubleValue], SDMIN_UP, SDMAX_UP);
+    gDownLux = ClampDouble([p[@SDKEY_DOWN] ?: @SDDEF_DOWN doubleValue], SDMIN_DOWN, SDMAX_DOWN);
+    gInterval = ClampInt([p[@SDKEY_INTERVAL] ?: @SDDEF_INTERVAL intValue], SDMIN_INTERVAL, SDMAX_INTERVAL);
+    gSwitchDelay = ClampInt([p[@SDKEY_DELAY] ?: @SDDEF_DELAY intValue], SDMIN_DELAY, SDMAX_DELAY);
+    gPauseOnManual = [p[@SDKEY_PAUSE] ?: @SDDEF_PAUSE boolValue];
+    gScheduleMode = [p[@SDKEY_SCHEDMODE] ?: @0 intValue];
+    gAutomaticOn = [p[@SDKEY_AUTOON] ?: @0 intValue];
+    gLowPowerPolicy = ClampInt([p[@SDKEY_LP_POLICY] ?: @SDDEF_LP_POLICY intValue], SDLP_KEEP, SDLP_PAUSE);
+    gLowPowerInterval = ClampInt([p[@SDKEY_LP_INTERVAL] ?: @SDDEF_LP_INTERVAL intValue], SDMIN_LP_INTERVAL, SDMAX_LP_INTERVAL);
+
+    if (gDownLux >= gUpLux - SDMIN_LUX_GAP + 1e-6) {
+        gDownLux = gUpLux - SDMIN_LUX_GAP;
+        if (gDownLux < SDMIN_DOWN) gDownLux = SDMIN_DOWN;
+    }
+    gPendingMode = 0;
+}
+
+static void LoadPrefsEarly(void)
+{
+    @autoreleasepool {
+        NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@SD_PREFS_PATH] ?: @{};
+        ApplyPrefsDict(p);
+    }
+}
+
+static NSDictionary *CopyLivePrefsDict(void)
+{
+    CFStringRef domain = CFSTR(SD_PREFS_DOMAIN);
+    CFPreferencesAppSynchronize(domain);
+    CFDictionaryRef cfDict = CFPreferencesCopyMultiple(NULL, domain,
+                                                       kCFPreferencesCurrentUser,
+                                                       kCFPreferencesAnyHost);
+    if (cfDict) {
+        NSDictionary *d = CFBridgingRelease(cfDict);
+        if (d.count > 0) return d;
+    }
+    return [NSDictionary dictionaryWithContentsOfFile:@SD_PREFS_PATH] ?: @{};
+}
+
+static void ReloadPrefsLiveAsync(BOOL isStartup)
+{
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        @autoreleasepool {
+            NSDictionary *live = CopyLivePrefsDict();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @autoreleasepool {
+                    int oldMode = gScheduleMode;
+                    ApplyPrefsDict(live);
+                    if (!isStartup && gScheduleMode == 3 && oldMode != 3) {
+                        gPausedByManual = NO;
+                    }
+                    ReconcileSensor();
+                    RecordAction(isStartup ? @"prefs-boot" : @"prefs-reloaded");
+                    PingFmt(isStartup
+                            ? "sd-prefs-boot?en=%d&m=%d&au=%d&up=%.1f&dn=%.1f&dl=%d&iv=%d&lp=%d&lpi=%d"
+                            : "sd-prefs-reloaded?en=%d&m=%d&au=%d&up=%.1f&dn=%.1f&dl=%d&iv=%d&lp=%d&lpi=%d",
+                            gEnabled, gScheduleMode, gAutomaticOn, gUpLux, gDownLux, gSwitchDelay, gInterval,
+                            gLowPowerPolicy, gLowPowerInterval);
+                }
+            });
+        }
+    });
+}
+
+#pragma mark - 外观切换与滞回评估
+
+BOOL SDAmbientSupportsStyleOverride(Class styleClass)
+{
+    static int cached = -1;
+    if (cached != -1) return cached == 1;
+    if (!styleClass) return NO;
+    Method m = class_getInstanceMethod(styleClass, @selector(setOverride:));
+    if (!m) { cached = 0; return NO; }
+    char argBuf[64] = {0};
+    method_getArgumentType(m, 2, argBuf, sizeof(argBuf));
+    const char *eq = strchr(argBuf, '=');
+    BOOL ok = (argBuf[0] == '{' && eq && strncmp(eq + 1, "qq}", 3) == 0);
+    PingFmt("sd-ov-enc?ok=%d&t=%s", ok, argBuf);
+    cached = ok ? 1 : 0;
+    return ok;
+}
+
+static BOOL SetStyle(long long mode)
+{
+    @autoreleasepool {
+        Class c = objc_getClass("UISUserInterfaceStyleMode");
+        if (!c) { PingFmt("sd-nostyleclass"); return NO; }
+        id m = [[c alloc] init];
+        if (!m) return NO;
+
+        long long curMode = 0;
+        if ([m respondsToSelector:@selector(modeValue)]) {
+            curMode = ((long long (*)(id, SEL))objc_msgSend)(m, @selector(modeValue));
+        }
+
+        if (curMode >= 100 && SDAmbientSupportsStyleOverride(c)) {
+            SDStyleOverride ov = { .style = mode, .timing = 1 };
+            gSwitching = YES;
+            ((void (*)(id, SEL, SDStyleOverride))objc_msgSend)(m, @selector(setOverride:), ov);
+            gSwitching = NO;
+            RecordAction([NSString stringWithFormat:@"switch-ov:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
+            PingFmt("sd-set-ov?s=%lld&cm=%lld", mode, curMode);
+            return YES;
+        }
+
+        if (![c instancesRespondToSelector:@selector(setModeValue:)]) {
+            PingFmt("sd-nomodevalue"); return NO;
+        }
+        gSwitching = YES;
+        ((void (*)(id, SEL, long long))objc_msgSend)(m, @selector(setModeValue:), mode);
+        gSwitching = NO;
+        RecordAction([NSString stringWithFormat:@"switch-mv:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
+        PingFmt("sd-set-mv?s=%lld&cm=%lld", mode, curMode);
+        return YES;
+    }
+}
+
+static void Evaluate(long long lux)
+{
+    double dlux = (double)lux;
+    if (dlux > gDownLux && dlux < gUpLux) {
+        gPendingMode = 0;
+        return;
+    }
+
+    BOOL dark = SDAmbientIsDarkNow();
+    long long want = 0;
+    if (dlux >= gUpLux && dark) want = 1;
+    else if (dlux <= gDownLux && !dark) want = 2;
+
+    if (want == 0) { gPendingMode = 0; return; }
+
+    double now = SDMonotonicNow();
+    if (gPendingMode != want) {
+        gPendingMode = want;
+        gPendingSince = now;
+        if (gSwitchDelay > 0) return;
+    }
+
+    if (gSwitchDelay <= 0 || now - gPendingSince >= gSwitchDelay) {
+        PingFmt(want == 1 ? "sd-tolight?lux=%lld" : "sd-todark?lux=%lld", lux);
+        gPendingMode = 0;
+        SetStyle(want);
+    }
+}
+
+static void ALSEventCallback(void *target, void *refcon, void *queue, void *event) // NOLINT
+{
+    long long lux;
+    if (!SDALSEventLux(event, &lux)) return;
+    gLastLux = lux;
+    PublishLiveLux(lux);
+
+#if SD_DIAG
+    gLuxEventCount++;
+    if (llabs(lux - gLastPingLux) >= 10 || gLuxEventCount % 30 == 1 ||
+        lux <= gDownLux + 3 || lux >= gUpLux - 3) {
+        gLastPingLux = lux;
+        PingFmt("~lux=%lld", lux);
+    }
+#endif
+
+    if (!SDAmbientIsActive() || gPausedByManual || gScreenOff || LowPowerPaused()) return;
+    Evaluate(lux);
+}
+
+#pragma mark - Hook 回调入口
+
+void SDAmbientOnModeValueSet(long long value)
+{
+    if (gSwitching) {
+        gSwitching = NO;
+    } else if ((value == 1 || value == 2) && gPauseOnManual && gEnabled && !gPausedByManual && SDAmbientIsActive()) {
+        gPausedByManual = YES;
+        PublishRuntimeState();
+        RecordAction([NSString stringWithFormat:@"manual-pause-mv:%lld", value]);
+        PingFmt("sd-manual-pause?set=%lld", value);
+    }
+}
+
+BOOL SDAmbientShouldAllowSetOverride(SDStyleOverride ov, BOOL *outFromCC)
+{
+    if (gSwitching) {
+        if (outFromCC) *outFromCC = NO;
+        return YES;
+    }
+    BOOL fromCC = SDCCIsManualToggleInProgress() || SDCCIsControlCenterVisible();
+    if (outFromCC) *outFromCC = fromCC;
+    if (gScheduleMode == 3 && gEnabled && ov.style == 0 && !fromCC) {
+        RecordAction([NSString stringWithFormat:@"supp-clear-ov:%lld", ov.timing]);
+        PingFmt("sd-supp-clear-ov?t=%lld", ov.timing);
+        return NO;
+    }
+    return YES;
+}
+
+void SDAmbientDidApplySetOverride(SDStyleOverride ov, BOOL fromCC)
+{
+    if (gSwitching) {
+        gSwitching = NO;
+        return;
+    }
+    if (fromCC) {
+        BOOL targetDark;
+        if (SDCCIsManualToggleInProgress()) {
+            targetDark = SDCCCurrentTargetDark();
+        } else if (ov.style == 2) {
+            targetDark = YES;
+        } else if (ov.style == 1) {
+            targetDark = NO;
+        } else {
+            targetDark = !SDAmbientIsDarkNow();
+        }
+        SDCCRecordStyleChange(targetDark);
+    }
+    if ((ov.style == 1 || ov.style == 2 || (ov.style == 0 && fromCC)) &&
+        gPauseOnManual && gEnabled && !gPausedByManual && SDAmbientIsActive()) {
+        gPausedByManual = YES;
+        PublishRuntimeState();
+        RecordAction([NSString stringWithFormat:@"manual-pause-ov:%lld(cc=%d)", ov.style, fromCC]);
+        PingFmt("sd-manual-pause-ov?s=%lld&t=%lld&cc=%d", ov.style, ov.timing, fromCC);
+    }
+}
+
+void SDAmbientOnScreenUnlocked(void)
+{
+    if (gPausedByManual || gScreenOff) {
+        gPausedByManual = NO;
+        gScreenOff = NO;
+        ReconcileSensor();
+        RecordAction(@"unlock-resume");
+        PingFmt("sd-resume");
+    }
+}
+
+#pragma mark - 按需诊断快照（零常驻开销）
+
+void SDAmbientDumpSnapshotAsync(void)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            NSDictionary *snap = @{
+                @"version":          @SD_VERSION,
+                @"pid":              @(getpid()),
+                @"ts":               @((long long)time(NULL)),
+                @"ambientActive":    @(SDAmbientIsActive()),
+                @"enabled":          @(gEnabled),
+                @"scheduleMode":     @(gScheduleMode),
+                @"automaticOn":      @(gAutomaticOn),
+                @"upLux":            @(gUpLux),
+                @"downLux":          @(gDownLux),
+                @"interval":         @(gInterval),
+                @"switchDelay":      @(gSwitchDelay),
+                @"pauseOnManual":    @(gPauseOnManual),
+                @"lowPowerPolicy":   @(gLowPowerPolicy),
+                @"lowPowerInterval": @(gLowPowerInterval),
+                @"lowPowerMode":     @(gLowPowerMode),
+                @"pausedByManual":   @(gPausedByManual),
+                @"screenOff":        @(gScreenOff),
+                @"alsRunning":       @(SDALSIsRunning()),
+                @"runningInterval":  @(gRunningInterval),
+                @"effectiveInterval":@(EffectiveIntervalSec()),
+                @"lastLux":          @(gLastLux),
+                @"isDarkNow":        @(SDAmbientIsDarkNow()),
+                @"pendingMode":      @(gPendingMode),
+                @"lastAction":       gLastAction ?: @"",
+                @"lastActionAt":     @((long long)gLastActionAt),
+            };
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                CFPreferencesSetValue(CFSTR(SD_DEBUG_SNAPSHOT_KEY),
+                                      (__bridge CFPropertyListRef)snap,
+                                      CFSTR(SD_DEBUG_DOMAIN),
+                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+                CFPreferencesAppSynchronize(CFSTR(SD_DEBUG_DOMAIN));
+            });
+        }
+    });
+}
+
+#pragma mark - 通知与生命周期
+
+static void PrefsChangedNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                             const void *obj, CFDictionaryRef ui)
+{
+    ReloadPrefsLiveAsync(NO);
+}
+
+static void ResumeNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                       const void *obj, CFDictionaryRef ui)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gPausedByManual) return;
+        gPausedByManual = NO;
+        gPendingMode = 0;
+        PublishRuntimeState();
+        if (SDAmbientIsActive() && !gScreenOff && !LowPowerPaused()) {
+            SensorRestart();
+        }
+        RecordAction(@"manual-resume-ui");
+        PingFmt("sd-manual-resume-ui");
+    });
+}
+
+static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                        const void *obj, CFDictionaryRef ui)
+{
+    gScreenOff = YES;
+    gPendingMode = 0;
+    SensorStop();
+    RecordAction(@"screen-off-stop");
+    PingFmt("sd-display-note-stop");
+}
+
+static void DiagDumpNote(CFNotificationCenterRef c, void *o, CFStringRef n,
+                         const void *obj, CFDictionaryRef ui)
+{
+    SDAmbientDumpSnapshotAsync();
+}
+
+void SDAmbientEngineBoot(void)
+{
+    LoadPrefsEarly();
+    gLowPowerMode = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+    gLastActionAt = time(NULL);
+
+    CFNotificationCenterRef dc = CFNotificationCenterGetDarwinNotifyCenter();
+    CFNotificationCenterAddObserver(dc, NULL, PrefsChangedNote,
+                                     (CFStringRef)@SD_NOTE_PREFS_CHANGED, NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(dc, NULL, ResumeNote,
+                                     (CFStringRef)@SD_NOTE_RESUME, NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(dc, NULL, DisplayNote,
+                                     CFSTR("com.apple.iokit.hid.displayStatus"), NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(dc, NULL, DiagDumpNote,
+                                     (CFStringRef)@SD_NOTE_DIAG_DUMP, NULL,
+                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSProcessInfoPowerStateDidChangeNotification
+                                                      object:nil
+                                                       queue:nil
+                                                  usingBlock:^(__unused NSNotification *note) {
+        BOOL lpm = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gLowPowerMode = lpm;
+            ReconcileSensor();
+            RecordAction([NSString stringWithFormat:@"lpm:%d", lpm]);
+            PingFmt("sd-lpm?on=%d&pol=%d&iv=%d", gLowPowerMode, gLowPowerPolicy, EffectiveIntervalSec());
+        });
+    }];
+
+    ReconcileSensor();
+    ReloadPrefsLiveAsync(YES);
+}
+
+void SDAmbientEngineShutdown(void)
+{
+    SDALSDestroy();
+}

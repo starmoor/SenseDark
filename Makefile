@@ -5,13 +5,13 @@ THEOS_PACKAGE_SCHEME ?= roothide
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = SenseDark SenseDarkSettings
-SenseDark_FILES = Tweak.x SDUpdateCheck.m
+SenseDark_FILES = Tweak.x SDAmbientEngine.m SDControlCenterBanner.m SDALSClient.m SDUpdateCheck.m
 SenseDark_CFLAGS = -fobjc-arc -Os
-SenseDarkSettings_FILES = SenseDarkSettings.x
+SenseDarkSettings_FILES = SenseDarkSettings.x SDPrefsStore.m SDAmbientViews.m SDLiveStatusMonitor.m SDAmbientPanel.m SDLoc.m
 SenseDarkSettings_CFLAGS = -fobjc-arc -Os
 
 BUNDLE_NAME = SenseDarkPrefs
-SenseDarkPrefs_FILES = SenseDarkPrefs.m
+SenseDarkPrefs_FILES = SenseDarkPrefs.m SDLoc.m
 SenseDarkPrefs_CFLAGS = -fobjc-arc -Os
 SenseDarkPrefs_INSTALL_PATH = /Library/PreferenceBundles
 SenseDarkPrefs_PRIVATE_FRAMEWORKS = Preferences

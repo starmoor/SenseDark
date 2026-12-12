@@ -1,6 +1,6 @@
 // SenseDark（Preferences 侧）：把「根据环境光」第三选项注入原生
 // 「设置 → 显示与亮度 → 自动 → 选项」页（DBSDeviceAppearanceScheduleController），
-// 选中即展开内嵌配置组（SDAmbientPanel.h）；同时镜像「自动」开关与选项文案，
+// 选中即展开内嵌配置组（SDAmbientPanel）；同时镜像「自动」开关与选项文案，
 // 供 SB 侧（Tweak.x）判定调度归属。只注入 Preferences 进程（SenseDarkSettings.plist）。
 
 #import <Foundation/Foundation.h>
@@ -10,11 +10,15 @@
 #import <substrate.h>
 #include <string.h>
 
-#define SD_DIAG 0 // 诊断开关：1=关键事件写 SD_DEBUG_DOMAIN（st- 前缀）；0=零足迹。验收/排障时打开
-
 #define SDLOG_TAG_PREFIX "st"
 #include "SDLog.h"
-#include "SDAmbientPanel.h"
+#include "SDCommon.h"
+#include "SDLoc.h"
+#include "SDPSSpec.h"
+#import "SDPrefsStore.h"
+#import "SDAmbientViews.h"
+#import "SDLiveStatusMonitor.h"
+#import "SDAmbientPanel.h"
 
 #pragma mark - DBSDeviceAppearanceScheduleController hooks（选项页）
 
@@ -34,7 +38,7 @@ static id H_loadSpecs(id self, SEL _cmd, id name, id target)
             : [(NSArray *)r mutableCopy];
 
         for (id sp in m) {
-            if ([SpecIdent(sp) isEqualToString:kOurSpecID]) return m;
+            if ([SpecIdent(sp) isEqualToString:kSDOurSpecID]) return m;
         }
 
         id template = nil;
@@ -66,7 +70,7 @@ static id H_loadSpecs(id self, SEL _cmd, id name, id target)
             @selector(preferenceSpecifierNamed:target:set:get:detail:cell:edit:),
             SDTitleAmbient(), target ?: self, NULL, NULL, Nil, SpecCellType(template), NO);
         if (!ours) return m;
-        SpecSetProperty(ours, kOurSpecID, @"id");
+        SpecSetProperty(ours, kSDOurSpecID, @"id");
 
         [m insertObject:ours atIndex:insertAt];
         PingFmt("st-loadspecs-added?at=%lu&n=%lu", (unsigned long)insertAt, (unsigned long)m.count);
@@ -92,7 +96,7 @@ static void EnsureSystemScheduleCollapsed(id controller)
 
 static void H_showScheduleSpecs(id self, SEL _cmd, BOOL show, BOOL animated)
 {
-    if (show && ReadScheduleMode() == 3) {
+    if (show && SDReadScheduleMode() == 3) {
         show = NO;
     }
     ((void (*)(id, SEL, BOOL, BOOL))o_showScheduleSpecs)(self, _cmd, show, animated);
@@ -101,28 +105,28 @@ static void H_showScheduleSpecs(id self, SEL _cmd, BOOL show, BOOL animated)
 static NSArray *H_schedSpecifiers(id self, SEL _cmd)
 {
     NSArray *r = ((NSArray *(*)(id, SEL))o_schedSpecifiers)(self, _cmd);
-    if (ReadScheduleMode() == 3) {
+    if (SDReadScheduleMode() == 3) {
         id ours = nil, radioGroup = nil;
         BOOL hasAmbient = NO;
         NSUInteger oursIdx = NSNotFound;
         for (NSUInteger i = 0; i < r.count; i++) {
             id sp = r[i];
             NSString *ident = SpecIdent(sp);
-            if ([ident isEqualToString:kOurSpecID]) {
+            if ([ident isEqualToString:kSDOurSpecID]) {
                 ours = sp;
                 oursIdx = i;
             } else if ([ident isEqualToString:@"SCHEDULE_GROUP"]) {
                 radioGroup = sp;
-            } else if (IsAmbientConfigID(ident)) {
+            } else if (SDIsAmbientConfigID(ident)) {
                 hasAmbient = YES;
             }
         }
         if (radioGroup && ours) {
-            SpecSetProperty(radioGroup, ours, kRadioCheckedKey);
+            SpecSetProperty(radioGroup, ours, kSDRadioCheckedKey);
         }
-        // 系统在后台/外观变化后若重建了 _specifiers（reloadSpecifiers），直接把环境光配置组补回，防止退化为自定义时间段
+        // 系统在后台/外观变化后若重建了 _specifiers，直接把环境光配置组补回，防止退化为自定义时间段
         if (!hasAmbient && oursIdx != NSNotFound && [r isKindOfClass:[NSMutableArray class]]) {
-            NSArray *ambient = BuildAmbientSpecifiers();
+            NSArray *ambient = SDBuildAmbientSpecifiers();
             if (ambient.count) {
                 NSIndexSet *idxs = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(oursIdx + 1, ambient.count)];
                 [(NSMutableArray *)r insertObjects:ambient atIndexes:idxs];
@@ -137,27 +141,26 @@ static void H_schedViewWillAppear(id self, SEL _cmd, BOOL animated)
     SDInvalidateLangCache();
     ((void (*)(id, SEL, BOOL))o_schedViewWillAppear)(self, _cmd, animated);
 
-    // 若用户在独立设置页切换了语言再返回此处，同步刷新三语文案
-    id ours = SpecForID(self, kOurSpecID);
+    id ours = SpecForID(self, kSDOurSpecID);
     if (ours && [ours respondsToSelector:@selector(name)]) {
         NSString *curName = ((id (*)(id, SEL))objc_msgSend)(ours, @selector(name));
         if (![curName isEqualToString:SDTitleAmbient()]) {
-            RebuildAmbientPanelForLanguageChange(self);
+            SDRebuildAmbientPanelForLanguageChange(self);
         }
     }
 
-    if (ReadScheduleMode() == 3) {
-        SyncRadioGroupCheckedSpecifier(self, ours);
+    if (SDReadScheduleMode() == 3) {
+        SDSyncRadioGroupCheckedSpecifier(self, ours);
         EnsureSystemScheduleCollapsed(self);
-        SetAmbientSpecifiersVisible(self, YES, NO);
+        SDSetAmbientSpecifiersVisible(self, YES, NO);
     } else {
-        SetAmbientSpecifiersVisible(self, NO, NO);
+        SDSetAmbientSpecifiersVisible(self, NO, NO);
     }
 }
 
 static void H_schedViewWillDisappear(id self, SEL _cmd, BOOL animated)
 {
-    StopLiveLuxMonitor();
+    SDStopLiveLuxMonitor();
     if (o_schedViewWillDisappear) {
         ((void (*)(id, SEL, BOOL))o_schedViewWillDisappear)(self, _cmd, animated);
     } else {
@@ -172,15 +175,14 @@ static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
     id sp = SpecAtIndexPath(self, ip);
     NSString *ident = SpecIdent(sp);
 
-    // 我们自己的环境光配置 cell 直接交由父类 PSListController 渲染，
-    // 绕过 DBSDeviceAppearanceScheduleController 针对时间 picker 的 override，彻底杜绝越界/误转崩溃。
-    if (IsAmbientConfigID(ident)) {
+    // 环境光配置 cell 直接交由父类 PSListController 渲染，避开 DBS 子类对时间 picker 的 override
+    if (SDIsAmbientConfigID(ident)) {
         static IMP superImp;
         if (!superImp) superImp = SuperIMPFor(objc_getClass("DBSDeviceAppearanceScheduleController"), _cmd);
         UITableViewCell *cell = superImp
             ? ((UITableViewCell *(*)(id, SEL, id, id))superImp)(self, _cmd, tv, ip)
             : nil;
-        ConfigureAmbientCell(cell, sp);
+        SDConfigureAmbientCell(cell, sp);
         return cell;
     }
 
@@ -195,15 +197,15 @@ static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
             : nil;
     }
     if (!cell) return nil;
-    CleanupCustomAmbientViews(cell);
-    if (!IsRadioItemID(ident)) return cell;
+    SDCleanupCustomAmbientViews(cell);
+    if (!SDIsRadioItemID(ident)) return cell;
 
-    int mode = ReadScheduleMode();
+    int mode = SDReadScheduleMode();
     if (mode == 3) {
-        cell.accessoryType = [ident isEqualToString:kOurSpecID]
+        cell.accessoryType = [ident isEqualToString:kSDOurSpecID]
             ? UITableViewCellAccessoryCheckmark
             : UITableViewCellAccessoryNone;
-    } else if ([ident isEqualToString:kOurSpecID]) {
+    } else if ([ident isEqualToString:kSDOurSpecID]) {
         cell.accessoryType = UITableViewCellAccessoryNone;
     }
     return cell;
@@ -214,21 +216,19 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     id sp = SpecAtIndexPath(self, ip);
     NSString *ident = SpecIdent(sp);
 
-    // 我们插入的配置行不透传给系统调度逻辑，自行处理弹窗菜单点击
-    if (IsAmbientConfigID(ident)) {
+    if (SDIsAmbientConfigID(ident)) {
         [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
-        HandleAmbientRowTap(self, (UITableView *)tv, ip, ident);
+        SDHandleAmbientRowTap(self, (UITableView *)tv, ip, ident);
         return;
     }
 
-    if ([ident isEqualToString:kOurSpecID]) {
+    if ([ident isEqualToString:kSDOurSpecID]) {
         [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
 
-        WriteKey(@SDKEY_ENABLED, @1);
-        WriteKey(@SDKEY_AUTOON, @1);
-        WriteScheduleMode(3);
+        SDWritePrefNumber(@SDKEY_ENABLED, @1);
+        SDWritePrefNumber(@SDKEY_AUTOON, @1);
+        SDWriteScheduleMode(3);
 
-        // 收起自定义时间段（若展开），再丝滑展开环境光设置组
         if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
             [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {
             BOOL showing = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(_showingScheduleSpecifiers));
@@ -238,23 +238,22 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
             }
         }
 
-        SyncRadioGroupCheckedSpecifier(self, sp);
-        UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, kOurSpecID);
-        SetAmbientSpecifiersVisible(self, YES, YES);
+        SDSyncRadioGroupCheckedSpecifier(self, sp);
+        SDUpdateVisibleRadioCheckmarks(self, (UITableView *)tv, kSDOurSpecID);
+        SDSetAmbientSpecifiersVisible(self, YES, YES);
         Ping("st-tap-ours");
         return;
     }
 
     BOOL isSunset = [ident isEqualToString:@"FROM_SUNSET_TO_SUNRISE"];
     BOOL isCustom = [ident isEqualToString:@"SCHEDULE"];
-    BOOL wasAmbient = (ReadScheduleMode() == 3);
+    BOOL wasAmbient = (SDReadScheduleMode() == 3);
 
     if (isSunset || isCustom) {
-        // 先收起环境光设置组，再交回系统处理（含展开自定义时间组）
-        SetAmbientSpecifiersVisible(self, NO, YES);
-        WriteScheduleMode(isSunset ? 1 : 2);
+        SDSetAmbientSpecifiersVisible(self, NO, YES);
+        SDWriteScheduleMode(isSunset ? 1 : 2);
         if (wasAmbient) {
-            SyncRadioGroupCheckedSpecifier(self, sp);
+            SDSyncRadioGroupCheckedSpecifier(self, sp);
         }
         PingFmt("st-tap-sys?id=%s", isSunset ? "sunset" : "custom");
     }
@@ -262,15 +261,15 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     ((void (*)(id, SEL, id, id))o_didSelect)(self, _cmd, tv, ip);
 
     if ((isSunset || isCustom) && wasAmbient) {
-        UpdateVisibleRadioCheckmarks(self, (UITableView *)tv, ident);
+        SDUpdateVisibleRadioCheckmarks(self, (UITableView *)tv, ident);
     }
 }
 
 static CGFloat H_heightForRow(id self, SEL _cmd, id tv, id ip)
 {
     id sp = SpecAtIndexPath(self, ip);
-    if (IsAmbientConfigID(SpecIdent(sp))) {
-        CGFloat customH = HeightForAmbientSpecifier(sp);
+    if (SDIsAmbientConfigID(SpecIdent(sp))) {
+        CGFloat customH = SDHeightForAmbientSpecifier(sp);
         if (customH > 0) return customH;
     }
     if (o_heightForRow) {
@@ -325,12 +324,12 @@ static void HookScheduleController(void)
                                                        queue:nil
                                                   usingBlock:^(__unused NSNotification *note) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            id ctrl = sLiveController;
-            if (!ctrl || ReadScheduleMode() != 3) return;
+            id ctrl = SDLiveController();
+            if (!ctrl || SDReadScheduleMode() != 3) return;
             EnsureSystemScheduleCollapsed(ctrl);
-            SetAmbientSpecifiersVisible(ctrl, YES, NO);
-            PollSpringBoardLuxOnce();
-            RefreshLiveStatusCellsOnMain();
+            SDSetAmbientSpecifiersVisible(ctrl, YES, NO);
+            SDPollSpringBoardLuxOnce();
+            SDRefreshLiveStatusCellsOnMain();
         });
     }];
 
@@ -342,66 +341,38 @@ static void HookScheduleController(void)
 
 static IMP o_setAuto, o_getAuto, o_schedStr, o_displayVWA;
 
-// “自动”开关镜像：关=连坐停用环境光（enabled=0、mode 归零）；开=只广播让 SB 侧按 mode 定
-static void HandleAutoSet(BOOL on, int prevMode)
-{
-    WriteKey(@SDKEY_AUTOON, @(on ? 1 : 0));
-    if (!on) {
-        WriteKey(@SDKEY_ENABLED, @0);
-        WriteScheduleMode(0);
-    } else {
-        PostPrefsChanged();
-    }
-    PingFmt("st-auto-set?on=%d&prev=%d", on, prevMode);
-}
-
-// 系统侧（如日出日落自身开关）改变自动状态时，静默镜像进域供 SB 侧 AmbientActive 判定
-static void MirrorAutoGet(BOOL on)
-{
-    static int last = -1;
-    if (last != (int)on) {
-        last = (int)on;
-        WriteKey(@SDKEY_AUTOON, @(on ? 1 : 0));
-    }
-}
-
 static void H_setAuto_Obj(id self, SEL _cmd, id val, id spec)
 {
-    BOOL on = [val boolValue];
-    int prevMode = ReadScheduleMode();
-    HandleAutoSet(on, prevMode);
+    SDHandleAutoAppearanceSet([val boolValue], SDReadScheduleMode());
     ((void (*)(id, SEL, id, id))o_setAuto)(self, _cmd, val, spec);
 }
 
 static void H_setAuto_Bool(id self, SEL _cmd, BOOL on, id spec)
 {
-    int prevMode = ReadScheduleMode();
-    HandleAutoSet(on, prevMode);
+    SDHandleAutoAppearanceSet(on, SDReadScheduleMode());
     ((void (*)(id, SEL, BOOL, id))o_setAuto)(self, _cmd, on, spec);
 }
 
 static id H_getAuto_Obj(id self, SEL _cmd, id spec)
 {
     id v = ((id (*)(id, SEL, id))o_getAuto)(self, _cmd, spec);
-    MirrorAutoGet([v boolValue]);
+    SDMirrorAutoAppearanceGet([v boolValue]);
     return v;
 }
 
 static BOOL H_getAuto_Bool(id self, SEL _cmd, id spec)
 {
     BOOL v = ((BOOL (*)(id, SEL, id))o_getAuto)(self, _cmd, spec);
-    MirrorAutoGet(v);
+    SDMirrorAutoAppearanceGet(v);
     return v;
 }
 
-// 环境光接管时，“自动”行的副标题（当前选项名）显示为「根据环境光」
 static id H_schedStr(id self, SEL _cmd)
 {
-    if (ReadScheduleMode() == 3) return SDTitleAmbient();
+    if (SDReadScheduleMode() == 3) return SDTitleAmbient();
     return ((id (*)(id, SEL))o_schedStr)(self, _cmd);
 }
 
-// 进页刷新副标题（系统默认不重算已渲染的值）
 static void H_displayVWA(id self, SEL _cmd, BOOL animated)
 {
     SDInvalidateLangCache();
@@ -446,24 +417,26 @@ static void HookDisplayController(void)
 }
 
 #if SD_DIAG
-// 诊断探针：仅调试模式开启，发布版零 UIViewController 拦截开销
-%hook UIViewController
-- (void)viewDidAppear:(BOOL)animated
+static IMP o_vcViewDidAppear;
+static void H_vcViewDidAppear(id self, SEL _cmd, BOOL animated)
 {
-    %orig;
+    ((void (*)(id, SEL, BOOL))o_vcViewDidAppear)(self, _cmd, animated);
     const char *cn = object_getClassName(self);
     if (cn && (strcmp(cn, "DBSSettingsController") == 0 ||
                strcmp(cn, "DBSDeviceAppearanceScheduleController") == 0)) {
-        PingFmt("st-vc?c=%s&m=%d", cn, ReadScheduleMode());
+        PingFmt("st-vc?c=%s&m=%d", cn, SDReadScheduleMode());
     }
 }
-%end
 #endif
 
 %ctor
 {
 #if SD_DIAG
     Ping("st-loaded?ver=" SD_VERSION);
+    if (class_getInstanceMethod([UIViewController class], @selector(viewDidAppear:))) {
+        MSHookMessageEx([UIViewController class], @selector(viewDidAppear:),
+                        (IMP)H_vcViewDidAppear, &o_vcViewDidAppear);
+    }
 #endif
     HookScheduleController();
     HookDisplayController();
@@ -490,8 +463,4 @@ static void HookDisplayController(void)
             }
         }];
     }
-
-#if SD_DIAG
-    %init;
-#endif
 }
