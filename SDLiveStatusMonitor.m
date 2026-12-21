@@ -16,6 +16,7 @@ static BOOL sPausedByManual = NO;
 static __weak id sLiveController = nil;
 static dispatch_source_t sNotifyPollTimer = nil;
 static id sLowPowerObserver = nil;
+static id sBackgroundObserver = nil;
 static int sLuxNotifyToken = -1;
 static int sStateNotifyToken = -1;
 
@@ -166,15 +167,24 @@ void SDPollSpringBoardLuxOnce(void)
     SDPollSpringBoardStateOnce();
 }
 
-void SDStopLiveLuxMonitor(void)
+static void SDStopPollTimerOnly(void)
 {
     if (sNotifyPollTimer) {
         dispatch_source_cancel(sNotifyPollTimer);
         sNotifyPollTimer = nil;
     }
+}
+
+void SDStopLiveLuxMonitor(void)
+{
+    SDStopPollTimerOnly();
     if (sLowPowerObserver) {
         [[NSNotificationCenter defaultCenter] removeObserver:sLowPowerObserver];
         sLowPowerObserver = nil;
+    }
+    if (sBackgroundObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:sBackgroundObserver];
+        sBackgroundObserver = nil;
     }
     if (sLuxNotifyToken >= 0) {
         notify_cancel(sLuxNotifyToken);
@@ -209,6 +219,16 @@ void SDStartLiveLuxMonitor(id controller)
                          queue:nil
                     usingBlock:^(__unused NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{ SDRefreshLiveStatusCellsOnMain(); });
+        }];
+    }
+
+    if (!sBackgroundObserver) {
+        sBackgroundObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidEnterBackgroundNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(__unused NSNotification *note) {
+            dispatch_async(dispatch_get_main_queue(), ^{ SDStopPollTimerOnly(); });
         }];
     }
 }

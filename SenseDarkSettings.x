@@ -225,9 +225,13 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     if ([ident isEqualToString:kSDOurSpecID]) {
         [(UITableView *)tv deselectRowAtIndexPath:ip animated:YES];
 
-        SDWritePrefNumber(@SDKEY_ENABLED, @1);
-        SDWritePrefNumber(@SDKEY_AUTOON, @1);
-        SDWriteScheduleMode(3);
+        SDWritePrefNumbers(@{
+            @SDKEY_ENABLED: @1,
+            @SDKEY_AUTOON: @1,
+            @SDKEY_SCHEDMODE: @3,
+        });
+        SDPostPrefsChanged();
+        PingFmt("st-mode-set?m=3");
 
         if ([self respondsToSelector:@selector(_showingScheduleSpecifiers)] &&
             [self respondsToSelector:@selector(showScheduleSpecifiers:animated:)]) {

@@ -69,6 +69,17 @@ void SDWritePrefNumber(NSString *key, NSNumber *value)
     CFPreferencesAppSynchronize(CFSTR(SD_PREFS_DOMAIN));
 }
 
+void SDWritePrefNumbers(NSDictionary<NSString *, NSNumber *> *kv)
+{
+    if (!kv.count) return;
+    CFStringRef domain = CFSTR(SD_PREFS_DOMAIN);
+    for (NSString *k in kv) {
+        CFPreferencesSetValue((__bridge CFStringRef)k, (__bridge CFPropertyListRef)kv[k],
+                              domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    }
+    CFPreferencesAppSynchronize(domain);
+}
+
 void SDPostPrefsChanged(void)
 {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -86,11 +97,15 @@ void SDWriteScheduleMode(int mode)
 // “自动”开关镜像：关=连坐停用环境光（enabled=0、mode 归零）；开=只广播让 SB 侧按 mode 定
 void SDHandleAutoAppearanceSet(BOOL on, int prevMode)
 {
-    SDWritePrefNumber(@SDKEY_AUTOON, @(on ? 1 : 0));
     if (!on) {
-        SDWritePrefNumber(@SDKEY_ENABLED, @0);
-        SDWriteScheduleMode(0);
+        SDWritePrefNumbers(@{
+            @SDKEY_AUTOON: @0,
+            @SDKEY_ENABLED: @0,
+            @SDKEY_SCHEDMODE: @0,
+        });
+        SDPostPrefsChanged();
     } else {
+        SDWritePrefNumber(@SDKEY_AUTOON, @1);
         SDPostPrefsChanged();
     }
     PingFmt("st-auto-set?on=%d&prev=%d", on, prevMode);

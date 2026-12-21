@@ -490,11 +490,24 @@ static void ResumeNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
                         const void *obj, CFDictionaryRef ui)
 {
-    gScreenOff = YES;
-    gPendingMode = 0;
-    SensorStop();
-    RecordAction(@"screen-off-stop");
-    PingFmt("sd-display-note-stop");
+    static int dispTok = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        notify_register_check("com.apple.iokit.hid.displayStatus", &dispTok);
+    });
+    uint64_t state = 0;
+    if (dispTok >= 0 && notify_get_state(dispTok, &state) == NOTIFY_STATUS_OK && state != 0) {
+        // 亮屏通知不误置灭屏标志，避免无密码或解锁竞态下误停传感器
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gScreenOff) return;
+        gScreenOff = YES;
+        gPendingMode = 0;
+        SensorStop();
+        RecordAction(@"screen-off-stop");
+        PingFmt("sd-display-note-stop");
+    });
 }
 
 static void DiagDumpNote(CFNotificationCenterRef c, void *o, CFStringRef n,

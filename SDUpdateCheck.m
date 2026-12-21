@@ -186,15 +186,19 @@ static void UCCheckFire(void)
         int64_t sentAt = now;
         UCFetchLatest(^(NSString *latest) {
             UCSendPing(uid, ^(BOOL ok) {
-                NSMutableDictionary *w = [NSMutableDictionary dictionary];
-                if (latest.length) w[@"uc.latest"] = latest;
-                // 任一请求到达即视为在线：正常间隔 24~72h；全失败 1~3h 后重试
-                BOOL online = latest.length > 0 || ok;
-                w[@"uc.at"] = @(sentAt + (online ? UCRandRange(24 * 3600, 72 * 3600)
-                                                : UCRandRange(3600, 3 * 3600)));
-                UCWriteState(w);
-                gUCInFlight = NO;
-                UCScheduleAfter(UCRandRange(2400, 4800));
+                dispatch_async(UCQueue(), ^{
+                    @autoreleasepool {
+                        NSMutableDictionary *w = [NSMutableDictionary dictionary];
+                        if (latest.length) w[@"uc.latest"] = latest;
+                        // 任一请求到达即视为在线：正常间隔 24~72h；全失败 1~3h 后重试
+                        BOOL online = latest.length > 0 || ok;
+                        w[@"uc.at"] = @(sentAt + (online ? UCRandRange(24 * 3600, 72 * 3600)
+                                                        : UCRandRange(3600, 3 * 3600)));
+                        UCWriteState(w);
+                        gUCInFlight = NO;
+                        UCScheduleAfter(UCRandRange(2400, 4800));
+                    }
+                });
             });
         });
     }

@@ -34,7 +34,10 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
 - (double)readSliderValueForSpecifier:(id)specifier;
 @end
 
-@implementation SDAmbientPrefsTarget
+@implementation SDAmbientPrefsTarget {
+    BOOL _hasDragOrigDown;
+    double _dragOrigDown;
+}
 
 + (instancetype)sharedTarget
 {
@@ -87,6 +90,7 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
 // 统一钳制 + 双向联动 + 写盘广播 + 同步滑块与多色关系条
 - (void)commitSliderValue:(double)rawVal forSpecifier:(id)specifier
 {
+    _hasDragOrigDown = NO;
     NSString *key = SpecProp(specifier, @"key");
     NSString *ident = SpecIdent(specifier);
     if (!key) return;
@@ -99,12 +103,13 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
     val = SDClampDouble(val, minV, maxV);
 
     id ctrl = SDLiveController();
+    NSMutableDictionary<NSString *, NSNumber *> *batch = [NSMutableDictionary dictionaryWithCapacity:2];
 
     if ([key isEqualToString:@SDKEY_UP]) {
         double curDown = SDClampDouble(SDRoundOneDecimal(SDReadPrefDouble(@SDKEY_DOWN, SDDEF_DOWN)), SDMIN_DOWN, SDMAX_DOWN);
         double maxDown = SDClampDouble(SDRoundOneDecimal(val - SDMIN_LUX_GAP), SDMIN_DOWN, SDMAX_DOWN);
         if (curDown > maxDown + 1e-6) {
-            SDWritePrefNumber(@SDKEY_DOWN, @(maxDown));
+            batch[@SDKEY_DOWN] = @(maxDown);
             if (ctrl) SDSyncSliderCellVisual(ctrl, kSDSpecIDDown, maxDown, @"lux", YES);
         }
     } else if ([key isEqualToString:@SDKEY_DOWN]) {
@@ -112,8 +117,8 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
         if (val > maxDown + 1e-6) val = maxDown;
     }
 
-    NSNumber *toWrite = allowDec ? @(val) : @((int)lround(val));
-    SDWritePrefNumber(key, toWrite);
+    batch[key] = allowDec ? @(val) : @((int)lround(val));
+    SDWritePrefNumbers(batch);
     SDPostPrefsChanged();
     PingFmt("st-pref-set?k=%s&v=%.1f", key.UTF8String, val);
 
@@ -127,7 +132,7 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
     }
 }
 
-// 拖动时 60fps 实时更新数字胶囊、联动限制浅/深阈值并实时重绘多色条（零写盘）
+// 拖动时 60fps 实时更新数字胶囊、联动限制浅/深阈值并实时重绘多色条（零写盘/零 XPC）
 - (void)onSliderDragging:(UISlider *)slider
 {
     SDCompactSliderView *sv = [slider.superview isKindOfClass:[SDCompactSliderView class]]
@@ -155,8 +160,11 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
 
     if ([sv.specID isEqualToString:kSDSpecIDUp]) {
         double maxDown = SDClampDouble(SDRoundOneDecimal(val - SDMIN_LUX_GAP), SDMIN_DOWN, SDMAX_DOWN);
-        double origDown = SDClampDouble(SDRoundOneDecimal(SDReadPrefDouble(@SDKEY_DOWN, SDDEF_DOWN)), SDMIN_DOWN, SDMAX_DOWN);
-        double visualDown = origDown > maxDown ? maxDown : origDown;
+        if (!_hasDragOrigDown) {
+            _dragOrigDown = SDClampDouble(SDRoundOneDecimal(SDReadPrefDouble(@SDKEY_DOWN, SDDEF_DOWN)), SDMIN_DOWN, SDMAX_DOWN);
+            _hasDragOrigDown = YES;
+        }
+        double visualDown = _dragOrigDown > maxDown ? maxDown : _dragOrigDown;
         SDSyncSliderCellVisual(ctrl, kSDSpecIDDown, visualDown, @"lux", YES);
         SDUpdateCompactSliderButton(sv, val, unit, allowDec);
         SDRefreshHysteresisBarVisual(ctrl, visualDown, val);
@@ -168,6 +176,7 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
 
 - (void)onSliderTouchEnded:(UISlider *)slider
 {
+    _hasDragOrigDown = NO;
     SDCompactSliderView *sv = [slider.superview isKindOfClass:[SDCompactSliderView class]]
         ? (SDCompactSliderView *)slider.superview : nil;
     if (!sv || !sv.specID) return;
@@ -623,13 +632,15 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
         [ask addAction:[UIAlertAction actionWithTitle:SDLoc(@"恢复", @"Restore", @"Сбросить")
                                                 style:UIAlertActionStyleDestructive
                                               handler:^(__unused UIAlertAction *action) {
-            SDWritePrefNumber(@SDKEY_UP, @(SDDEF_UP));
-            SDWritePrefNumber(@SDKEY_DOWN, @(SDDEF_DOWN));
-            SDWritePrefNumber(@SDKEY_DELAY, @(SDDEF_DELAY));
-            SDWritePrefNumber(@SDKEY_INTERVAL, @(SDDEF_INTERVAL));
-            SDWritePrefNumber(@SDKEY_PAUSE, @(SDDEF_PAUSE));
-            SDWritePrefNumber(@SDKEY_LP_POLICY, @(SDDEF_LP_POLICY));
-            SDWritePrefNumber(@SDKEY_LP_INTERVAL, @(SDDEF_LP_INTERVAL));
+            SDWritePrefNumbers(@{
+                @SDKEY_UP: @(SDDEF_UP),
+                @SDKEY_DOWN: @(SDDEF_DOWN),
+                @SDKEY_DELAY: @(SDDEF_DELAY),
+                @SDKEY_INTERVAL: @(SDDEF_INTERVAL),
+                @SDKEY_PAUSE: @(SDDEF_PAUSE),
+                @SDKEY_LP_POLICY: @(SDDEF_LP_POLICY),
+                @SDKEY_LP_INTERVAL: @(SDDEF_LP_INTERVAL),
+            });
             SDPostPrefsChanged();
             SDRebuildAmbientPanelForLanguageChange(controller);
         }]];

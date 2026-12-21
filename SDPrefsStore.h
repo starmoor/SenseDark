@@ -28,6 +28,7 @@ int SDReadScheduleMode(void);
 int SDReadLowPowerPolicy(void);
 
 void SDWritePrefNumber(NSString *key, NSNumber *value);
+void SDWritePrefNumbers(NSDictionary<NSString *, NSNumber *> *kv);
 void SDPostPrefsChanged(void);
 void SDWriteScheduleMode(int mode);
 void SDHandleAutoAppearanceSet(BOOL on, int prevMode);
