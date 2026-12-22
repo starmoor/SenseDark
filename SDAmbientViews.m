@@ -203,7 +203,9 @@ const NSInteger kSDCompactSliderTag = 90212;
     [super layoutSubviews];
     CGFloat pad = 16.0;
     CGFloat w = self.bounds.size.width;
-    CGFloat btnW = 76.0, btnH = 26.0;
+    CGFloat btnH = 26.0;
+    CGSize fit = [_valueButton sizeThatFits:CGSizeMake(140.0, btnH)];
+    CGFloat btnW = fmax(76.0, fmin(124.0, ceil(fit.width) + 18.0));
     _valueButton.frame = CGRectMake(w - pad - btnW, 8.0, btnW, btnH);
     _titleLabel.frame = CGRectMake(pad, 8.0, fmax(0.0, w - pad * 2.0 - btnW - 8.0), btnH);
     _slider.frame = CGRectMake(pad, 36.0, fmax(0.0, w - pad * 2.0), 28.0);
@@ -226,15 +228,20 @@ void SDUpdateCompactSliderButton(SDCompactSliderView *sv, double val, NSString *
     NSString *title = SDFormatSliderValue(val, unit, allowDecimal);
     [UIView performWithoutAnimation:^{
         [sv.valueButton setTitle:title forState:UIControlStateNormal];
-        [sv.valueButton layoutIfNeeded];
+        [sv setNeedsLayout];
+        [sv layoutIfNeeded];
     }];
 }
 
 void SDCleanupCustomAmbientViews(UITableViewCell *cell)
 {
     if (!cell) return;
+    BOOL hadCustom = NO;
     UIView *bar = [cell.contentView viewWithTag:kSDHysteresisBarTag];
-    if (bar) [bar removeFromSuperview];
+    if (bar) { [bar removeFromSuperview]; hadCustom = YES; }
     UIView *sl = [cell.contentView viewWithTag:kSDCompactSliderTag];
-    if (sl) [sl removeFromSuperview];
+    if (sl) { [sl removeFromSuperview]; hadCustom = YES; }
+    if (hadCustom) {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    }
 }

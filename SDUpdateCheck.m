@@ -88,7 +88,7 @@ static void UCFetchLatest(void (^done)(NSString *latest))
     [[sess dataTaskWithRequest:req
              completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
         NSString *latest = nil;
-        if (err == nil && data.length > 0 && data.length < 262144) {
+        if (err == nil && data.length > 0 && data.length < 2 * 1024 * 1024) {
             latest = UCParseLatest([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
         }
         done(latest);

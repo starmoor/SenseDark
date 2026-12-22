@@ -96,26 +96,37 @@ static BOOL HookControlCenterAppearance(void)
 
 static void RegisterTrustCacheAsync(void)
 {
-    // dpkg 安装不进 trustcache，借 libjailbreak 导出 API 自注册（双路径适配 roothide/rootless）
+    // dpkg 安装不进 trustcache，借 libjailbreak 导出 API 自注册；
+    // 通过自身 dylib 路径反推 jbroot 前缀，不硬编码 /var/jb，兼容 roothide 与 rootless。
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         void *h = dlopen("/basebin/libjailbreak.dylib", RTLD_NOW);
         if (!h) return;
         int (*add_file)(const char *) = dlsym(h, "jb_trustcache_add_file");
-        int (*add_dir)(const char *) = dlsym(h, "jb_trustcache_add_directory");
-        if (add_file && add_dir) {
+        if (add_file) {
+            char prefix[256] = "";
+            Dl_info info;
+            if (dladdr((const void *)&RegisterTrustCacheAsync, &info) && info.dli_fname) {
+                const char *suffix = "/usr/lib/TweakInject/SenseDark.dylib";
+                const char *hit = strstr(info.dli_fname, suffix);
+                if (hit && hit > info.dli_fname) {
+                    size_t plen = (size_t)(hit - info.dli_fname);
+                    if (plen < sizeof(prefix)) {
+                        memcpy(prefix, info.dli_fname, plen);
+                        prefix[plen] = '\0';
+                    }
+                }
+            }
             static const char *rel[] = {
                 "/usr/lib/TweakInject/SenseDark.dylib",
-                "/usr/lib/TweakInject",
-                "/Library/PreferenceBundles",
+                "/usr/lib/TweakInject/SenseDarkSettings.dylib",
+                "/Library/PreferenceBundles/SenseDarkPrefs.bundle/SenseDarkPrefs",
             };
-            char path[256];
+            char path[512];
             for (size_t i = 0; i < sizeof(rel) / sizeof(rel[0]); i++) {
-                if (access(rel[i], F_OK) == 0) {
-                    snprintf(path, sizeof(path), "%s", rel[i]);
-                } else {
-                    snprintf(path, sizeof(path), "/var/jb%s", rel[i]);
+                snprintf(path, sizeof(path), "%s%s", prefix, rel[i]);
+                if (access(path, F_OK) == 0) {
+                    add_file(path);
                 }
-                (i == 0 ? add_file : add_dir)(path);
             }
         }
         dlclose(h);
@@ -148,10 +159,12 @@ static void RegisterTrustCacheAsync(void)
                 [bp rangeOfString:@"Appearance"].location == NSNotFound) {
                 return;
             }
-            if (HookControlCenterAppearance() && ccObs) {
-                [[NSNotificationCenter defaultCenter] removeObserver:ccObs];
-                ccObs = nil;
-            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (HookControlCenterAppearance() && ccObs) {
+                    [[NSNotificationCenter defaultCenter] removeObserver:ccObs];
+                    ccObs = nil;
+                }
+            });
         }];
     }
 

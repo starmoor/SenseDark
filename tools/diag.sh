@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # SenseDark (iOS) 一键真机诊断脚本
-# 用法：在 ios/ 目录下执行 bash tools/diag.sh
+# 用法：在 ios/ 目录下执行 bash tools/diag.sh [--json]
 # 依赖：../../../tools/phone-ssh.py（自动探测 USB -> WiFi -> Tailscale）
 
 set -euo pipefail
+
+JSON_MODE=0
+if [ "${1:-}" = "--json" ]; then
+    JSON_MODE=1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PHONE_SSH="$SCRIPT_DIR/../../../tools/phone-ssh.py"
@@ -11,6 +16,32 @@ PHONE_SSH="$SCRIPT_DIR/../../../tools/phone-ssh.py"
 if [ ! -f "$PHONE_SSH" ]; then
     echo "ERROR: 未找到 $PHONE_SSH" >&2
     exit 1
+fi
+
+if [ "$JSON_MODE" -eq 1 ]; then
+    python3 "$PHONE_SSH" "sh -s" <<'EOF'
+SB_PID=$(pidof SpringBoard 2>/dev/null || pgrep -x SpringBoard 2>/dev/null | head -n1 || true)
+PREF_PID=$(pidof Preferences 2>/dev/null || pgrep -x Preferences 2>/dev/null | head -n1 || true)
+LUX_RAW=""
+STATE_RAW=""
+if command -v notifyutil >/dev/null 2>&1; then
+    notifyutil -p com.starmoor.sensedark.diag.dump 2>/dev/null || true
+    sleep 1
+    LUX_RAW=$(notifyutil -g com.starmoor.sensedark.lux 2>/dev/null | awk '{print $NF}' || true)
+    STATE_RAW=$(notifyutil -g com.starmoor.sensedark.state 2>/dev/null | awk '{print $NF}' || true)
+fi
+SNAP_JSON="null"
+PREFS_JSON="null"
+DEBUG_PLIST="/var/mobile/Library/Preferences/com.starmoor.sensedark.debug.plist"
+PREFS_PLIST="/var/mobile/Library/Preferences/com.starmoor.sensedark.plist"
+if command -v plutil >/dev/null 2>&1; then
+    [ -f "$DEBUG_PLIST" ] && SNAP_JSON=$(plutil -convert json -o - "$DEBUG_PLIST" 2>/dev/null || echo "null")
+    [ -f "$PREFS_PLIST" ] && PREFS_JSON=$(plutil -convert json -o - "$PREFS_PLIST" 2>/dev/null || echo "null")
+fi
+printf '{"springboardPid":%s,"preferencesPid":%s,"notifyLuxRaw":%s,"notifyStateRaw":%s,"debugPlist":%s,"prefsPlist":%s}\n' \
+    "${SB_PID:-null}" "${PREF_PID:-null}" "${LUX_RAW:-null}" "${STATE_RAW:-null}" "$SNAP_JSON" "$PREFS_JSON"
+EOF
+    exit 0
 fi
 
 python3 "$PHONE_SSH" "sh -s" <<'EOF'

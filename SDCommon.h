@@ -23,7 +23,11 @@ static inline int SDVersionCompare(NSString *a, NSString *b)
 {
     if (a.length == 0) return b.length ? -1 : 0;
     if (b.length == 0) return 1;
-    NSCharacterSet *nonDigit = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    static NSCharacterSet *nonDigit = nil;
+    static dispatch_once_t ndOnce;
+    dispatch_once(&ndOnce, ^{
+        nonDigit = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    });
     NSArray<NSString *> *sa = [a componentsSeparatedByCharactersInSet:nonDigit];
     NSArray<NSString *> *sb = [b componentsSeparatedByCharactersInSet:nonDigit];
     NSUInteger n = sa.count > sb.count ? sa.count : sb.count;
@@ -71,8 +75,8 @@ static inline int SDVersionCompare(NSString *a, NSString *b)
 #define SDMIN_LP_INTERVAL 10
 #define SDMAX_LP_INTERVAL 60
 
-// 默认值（SB 侧 ApplyPrefsDict 兜底 / Settings 侧滑块构造与读取回退，三处同源）
-#define SDDEF_ENABLED     1
+// 默认值（SB 侧 ApplyPrefsDict 兜底 / Settings 侧滑块构造与读取回退，三处同源；默认关闭，需用户主动选择「根据环境光」）
+#define SDDEF_ENABLED     0
 #define SDDEF_UP          130
 #define SDDEF_DOWN         20
 #define SDDEF_INTERVAL    3

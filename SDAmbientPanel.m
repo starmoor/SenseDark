@@ -219,10 +219,11 @@ static void SDReloadSpecifierAnimated(id controller, id sp, BOOL animated)
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
     __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
     [alert addAction:[UIAlertAction actionWithTitle:SDLoc(@"确定", @"OK", @"ОК")
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction *action) {
-        NSString *txt = [alert.textFields.firstObject.text
+        NSString *txt = [weakAlert.textFields.firstObject.text
             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (!txt.length) return;
         txt = [txt stringByReplacingOccurrencesOfString:@"," withString:@"."];
@@ -308,9 +309,12 @@ void SDConfigureAmbientCell(UITableViewCell *cell, id specifier)
     SDCleanupCustomAmbientViews(cell);
     if ([ident isEqualToString:kSDSpecIDLPPolicy]) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (SpecCellType(specifier) == kSDTitleValueCell) {
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     }
 }
 

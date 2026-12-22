@@ -62,7 +62,7 @@ SenseDark（光感深色）通过 SpringBoard 订阅环境光传感器（ALS）�
 所有常量唯一定义于 `SDCommon.h`：
 
 - **用户偏好域**：`com.starmoor.sensedark`（`CFPreferences`，落盘路径 `/var/mobile/Library/Preferences/com.starmoor.sensedark.plist`）。
-  - 核心键：`enabled`、`upLux`（1.0–300.0，默认 130）、`downLux`（0.0–50.0，默认 20，硬约束 `upLux - downLux >= 0.1`）、`interval`（1–15s，默认 3）、`switchDelay`（0–15s，默认 2）、`pauseOnManual`（默认 1）、`scheduleMode`（`0` 面板开关 / `1` 日落 / `2` 自定义 / `3` 环境光接管）、`automaticOn`（系统「自动」镜像）、`lowPowerPolicy`（`0` 保持 / `1` 降频 / `2` 暂停）、`lowPowerInterval`（10–60s，默认 30）、`language`（`system`/`zh`/`en`/`ru`）。
+  - 核心键：`enabled`（默认 0，仅用户主动选择「根据环境光」时置 1）、`upLux`（1.0–300.0，默认 130）、`downLux`（0.0–50.0，默认 20，硬约束 `upLux - downLux >= 0.1`）、`interval`（1–15s，默认 3）、`switchDelay`（0–15s，默认 2）、`pauseOnManual`（默认 1）、`scheduleMode`（`0` 未启用 / `1` 日落 / `2` 自定义 / `3` 环境光接管；仅 `enabled && scheduleMode == 3` 时生效）、`automaticOn`（系统「自动」镜像）、`lowPowerPolicy`（`0` 保持 / `1` 降频 / `2` 暂停）、`lowPowerInterval`（10–60s，默认 30）、`language`（`system`/`zh`/`en`/`ru`）。
   - 更新检查内部键：`uc.uid`、`uc.at`、`uc.latest`（同一域内，仅后台串行队列访问）。
   - 与 Android 端（`../android/`）对齐产品语义与默认阈值，修改默认值或范围需两端同步。
 - **诊断日志与快照域**：`com.starmoor.sensedark.debug`（仅 `SD_DIAG=1` 或触发按需快照时由 `cfprefsd` 异步写入）。

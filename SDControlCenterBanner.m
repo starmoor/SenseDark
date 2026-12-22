@@ -83,12 +83,24 @@ static BOOL EnsureCCAppearanceStrings(void)
 
         NSRange r = [dm rangeOfString:@"："];
         if (r.location == NSNotFound) r = [dm rangeOfString:@":"];
+        NSUInteger prefixLen = 0;
         if (r.location != NSNotFound) {
-            gCCPrefix = [[dm substringToIndex:r.location + r.length] copy];
+            prefixLen = r.location + r.length;
+        } else {
+            // 无冒号语言降级：取深/浅手动文案的公共前缀（至少 3 字符）
+            NSUInteger minLen = dm.length < lm.length ? dm.length : lm.length;
+            NSUInteger common = 0;
+            while (common < minLen && [dm characterAtIndex:common] == [lm characterAtIndex:common]) {
+                common++;
+            }
+            if (common >= 3) prefixLen = common;
+        }
+        if (prefixLen > 0) {
+            gCCPrefix = [[dm substringToIndex:prefixLen] copy];
             NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
-            gCCDarkToken = [[[dm substringFromIndex:gCCPrefix.length] stringByTrimmingCharactersInSet:ws] copy];
-            if (lm.length >= gCCPrefix.length) {
-                gCCLightToken = [[[lm substringFromIndex:gCCPrefix.length] stringByTrimmingCharactersInSet:ws] copy];
+            gCCDarkToken = [[[dm substringFromIndex:prefixLen] stringByTrimmingCharactersInSet:ws] copy];
+            if (lm.length >= prefixLen) {
+                gCCLightToken = [[[lm substringFromIndex:prefixLen] stringByTrimmingCharactersInSet:ws] copy];
             }
         }
     }
@@ -99,9 +111,9 @@ void SDCCScheduleFallbackBannerIfNeeded(id moduleSelf, BOOL selected, double tog
 {
     if (!SDAmbientIsActive()) return;
 
-    // 原生“自动”模式下取消 override 时，系统可能不发关闭横幅；短延迟确认若未弹横幅则补发
+    // 原生“自动”模式下取消 override 时，系统可能不发关闭横幅；150ms 后确认未弹再补发，避免与慢速原生横幅双弹
     __weak id weakSelf = moduleSelf;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         if (!SDAmbientIsActive() || gLastCCBannerAt >= toggleAt || gLastCCStyleChangeAt > toggleAt + 1e-6) return;
         id strongSelf = weakSelf;

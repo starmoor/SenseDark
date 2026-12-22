@@ -23,13 +23,13 @@
 
 #pragma mark - 运行态
 
-static BOOL gEnabled = YES;
+static BOOL gEnabled = SDDEF_ENABLED;
 static double gUpLux = SDDEF_UP;
 static double gDownLux = SDDEF_DOWN;
 static int gInterval = SDDEF_INTERVAL;
 static int gSwitchDelay = SDDEF_DELAY;
 static BOOL gPauseOnManual = SDDEF_PAUSE;
-static int gScheduleMode = 0;   // 0=面板开关 1=日落 2=自定义 3=环境光接管
+static int gScheduleMode = 0;   // 0=未启用 1=日落 2=自定义 3=环境光接管
 static int gAutomaticOn = 0;    // 系统“自动”开关镜像（Settings 侧写入）
 static int gLowPowerPolicy = SDDEF_LP_POLICY;
 static int gLowPowerInterval = SDDEF_LP_INTERVAL;
@@ -37,8 +37,10 @@ static int gLowPowerInterval = SDDEF_LP_INTERVAL;
 static BOOL gPausedByManual;
 static BOOL gScreenOff;
 static BOOL gLowPowerMode;
-static BOOL gSwitching;
+static int gSwitchingDepth;
 static int gRunningInterval;
+static int gALSRetryCount;
+static double gLastALSEventAt;
 
 static long long gLastLux = -1;
 static long long gPendingMode; // 0=无 1=浅 2=深
@@ -90,27 +92,54 @@ static inline int EffectiveIntervalSec(void)
     return gInterval;
 }
 
+static BOOL SDIsUILockedNow(void)
+{
+    Class lsmCls = objc_getClass("SBLockScreenManager");
+    if (lsmCls && [lsmCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+        id lsm = ((id (*)(Class, SEL))objc_msgSend)(lsmCls, @selector(sharedInstanceIfExists));
+        if (lsm && [lsm respondsToSelector:@selector(isUILocked)]) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(lsm, @selector(isUILocked));
+        }
+    }
+    return NO;
+}
+
 BOOL SDAmbientIsActive(void)
 {
-    if (!gEnabled) return NO;
-    if (gScheduleMode == 3) return YES;
-    if (gScheduleMode == 1 || gScheduleMode == 2) return NO;
-    return gAutomaticOn == 0;
+    // 仅在用户主动选中「根据环境光」(scheduleMode == 3) 且启用时接管，避免全新安装即自动干预
+    return (gEnabled && gScheduleMode == 3);
 }
 
 BOOL SDAmbientIsDarkNow(void)
 {
-    return [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark;
+    UITraitCollection *tc = [UIScreen mainScreen].traitCollection ?: [UITraitCollection currentTraitCollection];
+    return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 
-
-
 #pragma mark - 传感器收敛与跨进程状态发布
+
+static void ReconcileSensor(void);
 
 static void SensorStop(void)
 {
     SDALSStop();
     gRunningInterval = 0;
+    gLastALSEventAt = 0;
+    gALSRetryCount = 0;
+}
+
+static void ScheduleALSRetryIfNeeded(void)
+{
+    static const int kRetryDelaysSec[] = { 2, 5, 10 };
+    static const int kMaxRetries = (int)(sizeof(kRetryDelaysSec) / sizeof(kRetryDelaysSec[0]));
+    if (gALSRetryCount >= kMaxRetries) return;
+    int delaySec = kRetryDelaysSec[gALSRetryCount++];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delaySec * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        if (!SDALSIsRunning() && SDAmbientIsActive() && !gScreenOff && !LowPowerPaused()) {
+            ReconcileSensor();
+        }
+    });
 }
 
 static void SensorStart(void)
@@ -118,6 +147,10 @@ static void SensorStart(void)
     int iv = EffectiveIntervalSec();
     if (SDALSStart((uint32_t)iv * 1000000u, ALSEventCallback)) {
         gRunningInterval = iv;
+        gALSRetryCount = 0;
+        gLastALSEventAt = 0;
+    } else {
+        ScheduleALSRetryIfNeeded();
     }
 }
 
@@ -278,9 +311,12 @@ static BOOL SetStyle(long long mode)
 
         if (curMode >= 100 && SDAmbientSupportsStyleOverride(c)) {
             SDStyleOverride ov = { .style = mode, .timing = 1 };
-            gSwitching = YES;
-            ((void (*)(id, SEL, SDStyleOverride))objc_msgSend)(m, @selector(setOverride:), ov);
-            gSwitching = NO;
+            gSwitchingDepth++;
+            @try {
+                ((void (*)(id, SEL, SDStyleOverride))objc_msgSend)(m, @selector(setOverride:), ov);
+            } @finally {
+                gSwitchingDepth--;
+            }
             RecordAction([NSString stringWithFormat:@"switch-ov:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
             PingFmt("sd-set-ov?s=%lld&cm=%lld", mode, curMode);
             return YES;
@@ -289,9 +325,12 @@ static BOOL SetStyle(long long mode)
         if (![c instancesRespondToSelector:@selector(setModeValue:)]) {
             PingFmt("sd-nomodevalue"); return NO;
         }
-        gSwitching = YES;
-        ((void (*)(id, SEL, long long))objc_msgSend)(m, @selector(setModeValue:), mode);
-        gSwitching = NO;
+        gSwitchingDepth++;
+        @try {
+            ((void (*)(id, SEL, long long))objc_msgSend)(m, @selector(setModeValue:), mode);
+        } @finally {
+            gSwitchingDepth--;
+        }
         RecordAction([NSString stringWithFormat:@"switch-mv:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
         PingFmt("sd-set-mv?s=%lld&cm=%lld", mode, curMode);
         return YES;
@@ -332,6 +371,11 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 {
     long long lux;
     if (!SDALSEventLux(event, &lux)) return;
+    // 软件节流兜底：防止部分驱动忽略 ReportInterval 以高频事件轰炸 SpringBoard 主线程
+    double now = SDMonotonicNow();
+    if (gLastALSEventAt > 0 && now - gLastALSEventAt < 0.25) return;
+    gLastALSEventAt = now;
+
     gLastLux = lux;
     PublishLiveLux(lux);
 
@@ -352,9 +396,8 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 
 void SDAmbientOnModeValueSet(long long value)
 {
-    if (gSwitching) {
-        gSwitching = NO;
-    } else if ((value == 1 || value == 2) && gPauseOnManual && gEnabled && !gPausedByManual && SDAmbientIsActive()) {
+    if (gSwitchingDepth > 0) return;
+    if ((value == 1 || value == 2) && gPauseOnManual && gEnabled && !gPausedByManual && SDAmbientIsActive()) {
         gPausedByManual = YES;
         PublishRuntimeState();
         RecordAction([NSString stringWithFormat:@"manual-pause-mv:%lld", value]);
@@ -364,7 +407,7 @@ void SDAmbientOnModeValueSet(long long value)
 
 BOOL SDAmbientShouldAllowSetOverride(SDStyleOverride ov, BOOL *outFromCC)
 {
-    if (gSwitching) {
+    if (gSwitchingDepth > 0) {
         if (outFromCC) *outFromCC = NO;
         return YES;
     }
@@ -380,10 +423,7 @@ BOOL SDAmbientShouldAllowSetOverride(SDStyleOverride ov, BOOL *outFromCC)
 
 void SDAmbientDidApplySetOverride(SDStyleOverride ov, BOOL fromCC)
 {
-    if (gSwitching) {
-        gSwitching = NO;
-        return;
-    }
+    if (gSwitchingDepth > 0) return;
     if (fromCC) {
         BOOL targetDark;
         if (SDCCIsManualToggleInProgress()) {
@@ -499,15 +539,7 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
         if (isDisplayOn) {
             // 无密码或宽限期亮屏时 setAuthenticated: 可能不触发，未锁屏则主动恢复采样
             if (!gScreenOff) return;
-            BOOL locked = YES;
-            Class lsmCls = objc_getClass("SBLockScreenManager");
-            if (lsmCls && [lsmCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
-                id lsm = ((id (*)(Class, SEL))objc_msgSend)(lsmCls, @selector(sharedInstanceIfExists));
-                if (lsm && [lsm respondsToSelector:@selector(isUILocked)]) {
-                    locked = ((BOOL (*)(id, SEL))objc_msgSend)(lsm, @selector(isUILocked));
-                }
-            }
-            if (!locked) {
+            if (!SDIsUILockedNow()) {
                 gScreenOff = NO;
                 gPausedByManual = NO;
                 ReconcileSensor();
@@ -536,6 +568,16 @@ void SDAmbientEngineBoot(void)
     LoadPrefsEarly();
     gLowPowerMode = [NSProcessInfo processInfo].isLowPowerModeEnabled;
     gLastActionAt = time(NULL);
+
+    // 锁屏状态下 respring 时探测初始灭屏态，避免黑屏后台拉起 ALS
+    int initDispTok = -1;
+    if (notify_register_check("com.apple.iokit.hid.displayStatus", &initDispTok) == NOTIFY_STATUS_OK && initDispTok >= 0) {
+        uint64_t ds = 1;
+        if (notify_get_state(initDispTok, &ds) == NOTIFY_STATUS_OK && ds == 0 && SDIsUILockedNow()) {
+            gScreenOff = YES;
+        }
+        notify_cancel(initDispTok);
+    }
 
     CFNotificationCenterRef dc = CFNotificationCenterGetDarwinNotifyCenter();
     CFNotificationCenterAddObserver(dc, NULL, PrefsChangedNote,
