@@ -298,29 +298,6 @@ void SDConfigureAmbientCell(UITableViewCell *cell, id specifier)
 
         sv.specID = ident;
         sv.titleLabel.text = SpecProp(specifier, @"sdTitle") ?: @"";
-        NSString *symName = nil;
-        UIColor *accent = nil;
-        if ([ident isEqualToString:kSDSpecIDUp]) {
-            symName = @"sun.max.fill";
-            accent = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-                return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
-                    ? [UIColor colorWithRed:1.0 green:0.70 blue:0.25 alpha:1.0]
-                    : [UIColor colorWithRed:0.91 green:0.58 blue:0.0 alpha:1.0];
-            }];
-        } else if ([ident isEqualToString:kSDSpecIDDown]) {
-            symName = @"moon.fill";
-            accent = [UIColor systemIndigoColor];
-        } else if ([ident isEqualToString:kSDSpecIDDelay]) {
-            symName = @"timer";
-            accent = [UIColor systemBlueColor];
-        } else if ([ident isEqualToString:kSDSpecIDInterval]) {
-            symName = @"clock.arrow.circlepath";
-            accent = [UIColor systemTealColor];
-        } else if ([ident isEqualToString:kSDSpecIDLPInterval]) {
-            symName = @"battery.25";
-            accent = [UIColor systemOrangeColor];
-        }
-        [sv applyIconName:symName accentColor:accent];
         sv.slider.minimumValue = [SpecProp(specifier, @"min") floatValue];
         sv.slider.maximumValue = [SpecProp(specifier, @"max") floatValue];
         double curVal = [target readSliderValueForSpecifier:specifier];

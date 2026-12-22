@@ -193,11 +193,6 @@ static inline double SDLuxScaleRatio(double lux)
     self.tag = kSDCompactSliderTag;
     self.backgroundColor = [UIColor clearColor];
 
-    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
-    _iconView.contentMode = UIViewContentModeScaleAspectFit;
-    _iconView.hidden = YES;
-    [self addSubview:_iconView];
-
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
     _titleLabel.textColor = [UIColor labelColor];
@@ -217,34 +212,6 @@ static inline double SDLuxScaleRatio(double lux)
     return self;
 }
 
-- (void)applyIconName:(NSString *)symbolName accentColor:(UIColor *)accentColor
-{
-    UIColor *tint = accentColor ?: [UIColor systemBlueColor];
-    if (symbolName.length > 0) {
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightMedium];
-        UIImage *img = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
-        _iconView.image = img;
-        _iconView.tintColor = tint;
-        _iconView.hidden = (img == nil);
-    } else {
-        _iconView.image = nil;
-        _iconView.hidden = YES;
-    }
-
-    _slider.minimumTrackTintColor = tint;
-    _valueButton.tintColor = tint;
-    if (accentColor) {
-        _valueButton.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-            CGFloat alpha = (tc.userInterfaceStyle == UIUserInterfaceStyleDark) ? 0.18 : 0.12;
-            return [[accentColor resolvedColorWithTraitCollection:tc] colorWithAlphaComponent:alpha];
-        }];
-    } else {
-        _valueButton.backgroundColor = [UIColor secondarySystemFillColor];
-    }
-    [self setNeedsLayout];
-}
-
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -254,16 +221,7 @@ static inline double SDLuxScaleRatio(double lux)
     CGSize fit = [_valueButton sizeThatFits:CGSizeMake(140.0, btnH)];
     CGFloat btnW = fmax(76.0, fmin(124.0, ceil(fit.width) + 18.0));
     _valueButton.frame = CGRectMake(w - pad - btnW, 8.0, btnW, btnH);
-
-    CGFloat titleX = pad;
-    if (!_iconView.hidden) {
-        CGFloat iconSize = 18.0;
-        _iconView.frame = CGRectMake(pad, 8.0 + (btnH - iconSize) * 0.5, iconSize, iconSize);
-        titleX = pad + iconSize + 7.0;
-    } else {
-        _iconView.frame = CGRectZero;
-    }
-    _titleLabel.frame = CGRectMake(titleX, 8.0, fmax(0.0, w - pad - btnW - 8.0 - titleX), btnH);
+    _titleLabel.frame = CGRectMake(pad, 8.0, fmax(0.0, w - pad * 2.0 - btnW - 8.0), btnH);
     _slider.frame = CGRectMake(pad, 36.0, fmax(0.0, w - pad * 2.0), 28.0);
 }
 
