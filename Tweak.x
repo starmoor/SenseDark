@@ -35,15 +35,7 @@ static void H_setOverride(id self, SEL _cmd, SDStyleOverride ov)
     SDAmbientDidApplySetOverride(ov, fromCC);
 }
 
-static IMP o_dbsSetStyle;
-static void H_DBSSetStyle(id self, SEL _cmd, id mode)
-{
-    if (SDAmbientShouldSuppressDBSSchedule()) {
-        PingFmt("sd-supp-style?cls=%s", mode ? object_getClassName(mode) : "nil");
-        return;
-    }
-    ((void (*)(id, SEL, id))o_dbsSetStyle)(self, _cmd, mode);
-}
+
 
 %hook CSCoverSheetViewController
 - (void)setAuthenticated:(BOOL)authenticated
@@ -141,10 +133,7 @@ static void RegisterTrustCacheAsync(void)
         MSHookMessageEx(styleCls, @selector(setOverride:), (IMP)H_setOverride, &o_setOverride);
     }
 
-    Class dbs = objc_getClass("DBSDeviceAppearanceScheduleController");
-    if (dbs && class_getInstanceMethod(dbs, @selector(set_styleMode:))) {
-        MSHookMessageEx(dbs, @selector(set_styleMode:), (IMP)H_DBSSetStyle, &o_dbsSetStyle);
-    }
+
 
     if (!HookControlCenterAppearance()) {
         __block id ccObs = nil;

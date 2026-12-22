@@ -15,7 +15,6 @@ BOOL SDAmbientSupportsStyleOverride(Class styleClass);
 void SDAmbientEngineBoot(void);
 void SDAmbientEngineShutdown(void);
 
-BOOL SDAmbientShouldSuppressDBSSchedule(void);
 void SDAmbientOnModeValueSet(long long value);
 BOOL SDAmbientShouldAllowSetOverride(SDStyleOverride ov, BOOL *outFromCC);
 void SDAmbientDidApplySetOverride(SDStyleOverride ov, BOOL fromCC);

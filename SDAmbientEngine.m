@@ -103,10 +103,7 @@ BOOL SDAmbientIsDarkNow(void)
     return [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 
-BOOL SDAmbientShouldSuppressDBSSchedule(void)
-{
-    return (gScheduleMode == 3 && gEnabled);
-}
+
 
 #pragma mark - 传感器收敛与跨进程状态发布
 
@@ -317,7 +314,8 @@ static void Evaluate(long long lux)
     if (want == 0) { gPendingMode = 0; return; }
 
     double now = SDMonotonicNow();
-    if (gPendingMode != want) {
+    double maxStale = (double)EffectiveIntervalSec() * 2.0 + (double)gSwitchDelay;
+    if (gPendingMode != want || (gSwitchDelay > 0 && now - gPendingSince > maxStale)) {
         gPendingMode = want;
         gPendingSince = now;
         if (gSwitchDelay > 0) return;
@@ -496,11 +494,28 @@ static void DisplayNote(CFNotificationCenterRef c, void *o, CFStringRef n,
         notify_register_check("com.apple.iokit.hid.displayStatus", &dispTok);
     });
     uint64_t state = 0;
-    if (dispTok >= 0 && notify_get_state(dispTok, &state) == NOTIFY_STATUS_OK && state != 0) {
-        // 亮屏通知不误置灭屏标志，避免无密码或解锁竞态下误停传感器
-        return;
-    }
+    BOOL isDisplayOn = (dispTok >= 0 && notify_get_state(dispTok, &state) == NOTIFY_STATUS_OK && state != 0);
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (isDisplayOn) {
+            // 无密码或宽限期亮屏时 setAuthenticated: 可能不触发，未锁屏则主动恢复采样
+            if (!gScreenOff) return;
+            BOOL locked = YES;
+            Class lsmCls = objc_getClass("SBLockScreenManager");
+            if (lsmCls && [lsmCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+                id lsm = ((id (*)(Class, SEL))objc_msgSend)(lsmCls, @selector(sharedInstanceIfExists));
+                if (lsm && [lsm respondsToSelector:@selector(isUILocked)]) {
+                    locked = ((BOOL (*)(id, SEL))objc_msgSend)(lsm, @selector(isUILocked));
+                }
+            }
+            if (!locked) {
+                gScreenOff = NO;
+                gPausedByManual = NO;
+                ReconcileSensor();
+                RecordAction(@"wake-unlocked-resume");
+                PingFmt("sd-wake-resume");
+            }
+            return;
+        }
         if (gScreenOff) return;
         gScreenOff = YES;
         gPendingMode = 0;

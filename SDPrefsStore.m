@@ -111,13 +111,16 @@ void SDHandleAutoAppearanceSet(BOOL on, int prevMode)
     PingFmt("st-auto-set?on=%d&prev=%d", on, prevMode);
 }
 
-// 系统侧改变自动状态时，静默镜像进域供 SB 侧 AmbientActive 判定
+// 系统侧改变自动状态时，静默镜像进域供 SB 侧 AmbientActive 判定（异步写避免主线程 XPC）
 void SDMirrorAutoAppearanceGet(BOOL on)
 {
     static int last = -1;
     if (last != (int)on) {
         last = (int)on;
-        SDWritePrefNumber(@SDKEY_AUTOON, @(on ? 1 : 0));
+        NSNumber *val = @(on ? 1 : 0);
+        dispatch_async(dispatch_get_global_queue(0, 0), ^{
+            SDWritePrefNumber(@SDKEY_AUTOON, val);
+        });
     }
 }
 

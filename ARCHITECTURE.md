@@ -35,7 +35,6 @@ SenseDark（光感深色）通过 SpringBoard 订阅环境光传感器（ALS）�
 | :--- | :--- | :--- | :--- |
 | `UISUserInterfaceStyleMode` | `-setModeValue:` | `%hook` | 区分自身切换与手动切换，非自身切浅/深时触发手动暂停 |
 | `UISUserInterfaceStyleMode` | `-setOverride:` | `MSHookMessageEx` | 原生自动模式下拦截系统定时清空 override；放行自身/控制中心切换并触发手动暂停 |
-| `DBSDeviceAppearanceScheduleController` | `-set_styleMode:` | `MSHookMessageEx` | `scheduleMode == 3` 时压制系统调度器下发 |
 | `CCUIAppearanceModule` | `-setSelected:` | `MSHookMessageEx`（懒加载） | 标记控制中心手动切换窗口；取消 override 无横幅时 80ms 后补发原生文案 |
 | `CCUIStatusUpdate` | `+statusUpdateWithMessage:type:`（备选 `-message`） | `MSHookMessageEx`（懒加载） | 替换「7:00前保持打开 / 日出前保持打开」等定时提示为原生手动文案 |
 | `CSCoverSheetViewController` | `-setAuthenticated:` | `%hook` | 解锁时清除手动暂停与灭屏标记并恢复 ALS 采样 |

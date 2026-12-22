@@ -19,7 +19,7 @@ static CFArrayRef (*SDALS_ClientCopyServices)(void *);
 static int (*SDALS_ServiceSetProperty)(void *, CFStringRef, CFTypeRef);
 static int (*SDALS_ClientSchedule)(void *, CFRunLoopRef, CFStringRef);
 static int (*SDALS_ClientRegisterCallback)(void *, SDALSEventCallback, void *, void *);
-static int (*SDALS_ClientUnregisterCallback)(void *);
+static void (*SDALS_ClientUnregisterCallback)(void *, SDALSEventCallback, void *, void *);
 static int (*SDALS_ClientUnschedule)(void *, CFRunLoopRef, CFStringRef);
 static uint32_t (*SDALS_EventGetType)(void *);
 static long long (*SDALS_EventGetIntegerValue)(void *, int32_t);
@@ -27,6 +27,7 @@ static long long (*SDALS_EventGetIntegerValue)(void *, int32_t);
 static void *SDALSClient;
 static BOOL SDALSRunning;
 static CFRunLoopRef SDALSRunLoop;
+static SDALSEventCallback SDALSCallback;
 
 BOOL SDALSIsRunning(void)
 {
@@ -67,8 +68,11 @@ BOOL SDALSEventLux(void *event, long long *luxOut)
 void SDALSStop(void)
 {
     if (!SDALSClient || !SDALSRunning) return;
-    if (SDALS_ClientUnregisterCallback) SDALS_ClientUnregisterCallback(SDALSClient);
+    if (SDALS_ClientUnregisterCallback && SDALSCallback) {
+        SDALS_ClientUnregisterCallback(SDALSClient, SDALSCallback, NULL, NULL);
+    }
     if (SDALS_ClientUnschedule) SDALS_ClientUnschedule(SDALSClient, SDALSRunLoop, kCFRunLoopDefaultMode);
+    SDALSCallback = NULL;
     SDALSRunning = NO;
 }
 
@@ -118,11 +122,14 @@ BOOL SDALSStart(uint32_t intervalUs, SDALSEventCallback cb)
 
     int ri = (int)intervalUs;
     CFNumberRef interval = CFNumberCreate(NULL, kCFNumberIntType, &ri);
-    SDALS_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, 0), CFSTR("ReportInterval"), interval);
+    for (CFIndex i = 0; i < n; i++) {
+        SDALS_ServiceSetProperty((void *)CFArrayGetValueAtIndex(svcs, i), CFSTR("ReportInterval"), interval);
+    }
     CFRelease(interval);
     CFRelease(svcs);
 
     SDALSRunLoop = CFRunLoopGetMain();
+    SDALSCallback = cb;
     SDALS_ClientSchedule(SDALSClient, SDALSRunLoop, kCFRunLoopDefaultMode);
     SDALS_ClientRegisterCallback(SDALSClient, cb, NULL, NULL);
     SDALSRunning = YES;
