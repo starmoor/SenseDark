@@ -298,6 +298,29 @@ void SDConfigureAmbientCell(UITableViewCell *cell, id specifier)
 
         sv.specID = ident;
         sv.titleLabel.text = SpecProp(specifier, @"sdTitle") ?: @"";
+        NSString *symName = nil;
+        UIColor *accent = nil;
+        if ([ident isEqualToString:kSDSpecIDUp]) {
+            symName = @"sun.max.fill";
+            accent = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+                return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+                    ? [UIColor colorWithRed:1.0 green:0.70 blue:0.25 alpha:1.0]
+                    : [UIColor colorWithRed:0.91 green:0.58 blue:0.0 alpha:1.0];
+            }];
+        } else if ([ident isEqualToString:kSDSpecIDDown]) {
+            symName = @"moon.fill";
+            accent = [UIColor systemIndigoColor];
+        } else if ([ident isEqualToString:kSDSpecIDDelay]) {
+            symName = @"timer";
+            accent = [UIColor systemBlueColor];
+        } else if ([ident isEqualToString:kSDSpecIDInterval]) {
+            symName = @"clock.arrow.circlepath";
+            accent = [UIColor systemTealColor];
+        } else if ([ident isEqualToString:kSDSpecIDLPInterval]) {
+            symName = @"battery.25";
+            accent = [UIColor systemOrangeColor];
+        }
+        [sv applyIconName:symName accentColor:accent];
         sv.slider.minimumValue = [SpecProp(specifier, @"min") floatValue];
         sv.slider.maximumValue = [SpecProp(specifier, @"max") floatValue];
         double curVal = [target readSliderValueForSpecifier:specifier];
@@ -494,9 +517,9 @@ NSArray *SDBuildAmbientSpecifiers(void)
     add(MakeGroupSpecifier(
         @"SD_AMB_GRP_THRESH",
         SDLoc(@"亮度阈值", @"Brightness Thresholds", @"Пороги освещенности"),
-        SDLoc(@"≥浅色阈值切浅色，≤深色阈值切深色（暗室约 0–10，室内约 15–50），中间为防闪烁缓冲。点击数值可手动输入。",
-              @"Light at ≥Light, Dark at ≤Dark (dark room ~0–10, indoor ~15–50), with hysteresis in between. Tap any value to type.",
-              @"Светлая при ≥светлого, темная при ≤темного (темно ~0–10, в помещении ~15–50), между ними буфер. Нажмите на число для ввода.")));
+        SDLoc(@"≥浅色切浅色，≤深色切深色，中间为防闪烁缓冲。点击数值可手动输入。",
+              @"Switches at thresholds with hysteresis in between. Tap any value to type.",
+              @"Переключение по порогам с буфером между ними. Нажмите на число для ввода.")));
     add(MakeBarSpecifier());
     add(MakeCompactSliderSpecifier(
         kSDSpecIDUp,
@@ -511,9 +534,9 @@ NSArray *SDBuildAmbientSpecifiers(void)
     add(MakeGroupSpecifier(
         @"SD_AMB_GRP_BEHAVIOR",
         SDLoc(@"响应与省电", @"Timing & Power", @"Отклик и питание"),
-        SDLoc(@"延迟防短暂遮挡误切（0 秒立即）；采样间隔越大越省电。手动切换深浅色后将暂停自动，下次解锁或点「立即恢复」后恢复。",
-              @"Delay avoids brief shadow triggers (0s = instant); longer intervals save battery. Manual toggles pause auto-switching until next unlock or Resume.",
-              @"Задержка исключает ложные срабатывания (0с = сразу); больший интервал экономит заряд. Ручная смена ставит автопереключение на паузу до разблокировки.")));
+        SDLoc(@"延迟防遮挡误切；采样间隔越长越省电。手动切换后将暂停至下次解锁。",
+              @"Delay avoids brief shadow triggers; longer intervals save battery. Manual toggles pause until unlock.",
+              @"Задержка от случайных срабатываний; больший интервал экономит заряд. Ручная смена — пауза до разблокировки.")));
     add(MakeCompactSliderSpecifier(
         kSDSpecIDDelay,
         SDLoc(@"切换延迟", @"Switch Delay", @"Задержка переключения"),

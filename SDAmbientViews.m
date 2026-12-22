@@ -34,20 +34,25 @@ const NSInteger kSDCompactSliderTag = 90212;
     self.backgroundColor = [UIColor clearColor];
 
     _trackView = [[UIView alloc] initWithFrame:CGRectZero];
-    _trackView.layer.cornerRadius = 7.0;
+    _trackView.layer.cornerRadius = 6.0;
     _trackView.clipsToBounds = YES;
     [self addSubview:_trackView];
 
     _darkLayer = [CALayer layer];
     _bufferLayer = [CALayer layer];
     _lightLayer = [CALayer layer];
-    _indicatorLayer = [CALayer layer];
-    _indicatorLayer.cornerRadius = 1.5;
-
     [_trackView.layer addSublayer:_darkLayer];
     [_trackView.layer addSublayer:_bufferLayer];
     [_trackView.layer addSublayer:_lightLayer];
-    [_trackView.layer addSublayer:_indicatorLayer];
+
+    _indicatorLayer = [CALayer layer];
+    _indicatorLayer.cornerRadius = 8.0;
+    _indicatorLayer.borderWidth = 2.0;
+    _indicatorLayer.shadowColor = [UIColor blackColor].CGColor;
+    _indicatorLayer.shadowOpacity = 0.24f;
+    _indicatorLayer.shadowRadius = 2.0;
+    _indicatorLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+    [self.layer addSublayer:_indicatorLayer];
 
     UIFont *captionFont = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     UIColor *captionColor = [UIColor secondaryLabelColor];
@@ -96,6 +101,7 @@ const NSInteger kSDCompactSliderTag = 90212;
     _bufferLayer.backgroundColor = bufferZone.CGColor;
     _lightLayer.backgroundColor = lightZone.CGColor;
     _indicatorLayer.backgroundColor = indicator.CGColor;
+    _indicatorLayer.borderColor = [UIColor whiteColor].CGColor;
     [CATransaction commit];
 }
 
@@ -122,16 +128,22 @@ const NSInteger kSDCompactSliderTag = 90212;
     [self layoutLayersOnly];
 }
 
+// 平方根非线性映射：将常用 0–50 lux 低亮度区间自然展开
+static inline double SDLuxScaleRatio(double lux)
+{
+    double c = SDClampDouble(lux, 0.0, (double)SDMAX_UP);
+    return sqrt(c / (double)SDMAX_UP);
+}
+
 - (void)layoutLayersOnly
 {
     CGFloat w = _trackView.bounds.size.width;
     CGFloat h = _trackView.bounds.size.height;
     if (w <= 1.0 || h <= 1.0) return;
 
-    double maxScale = (double)SDMAX_UP;
-    CGFloat downX = (CGFloat)((_downLux / maxScale) * w);
+    CGFloat downX = (CGFloat)(SDLuxScaleRatio(_downLux) * w);
     if (_downLux > 0.0 && downX < 3.0) downX = 3.0;
-    CGFloat upX = (CGFloat)((_upLux / maxScale) * w);
+    CGFloat upX = (CGFloat)(SDLuxScaleRatio(_upLux) * w);
     if (upX < downX + 2.0) upX = fmin(w, downX + 2.0);
 
     [CATransaction begin];
@@ -141,12 +153,14 @@ const NSInteger kSDCompactSliderTag = 90212;
     _lightLayer.frame = CGRectMake(upX, 0, fmax(0.0, w - upX), h);
 
     if (_liveLux >= 0) {
-        double clamped = (_liveLux > SDMAX_UP) ? (double)SDMAX_UP : (double)_liveLux;
-        CGFloat indW = 3.0;
-        CGFloat luxX = (CGFloat)((clamped / maxScale) * w);
-        CGFloat x = fmax(0.0, fmin(w - indW, luxX - indW * 0.5));
+        CGFloat dotSize = 16.0;
+        CGFloat half = dotSize * 0.5;
+        CGFloat trackX = _trackView.frame.origin.x;
+        CGFloat trackMidY = CGRectGetMidY(_trackView.frame);
+        CGFloat rawCenter = trackX + (CGFloat)(SDLuxScaleRatio((double)_liveLux) * w);
+        CGFloat clampedCenter = fmax(trackX + 6.0, fmin(trackX + w - 6.0, rawCenter));
         _indicatorLayer.hidden = NO;
-        _indicatorLayer.frame = CGRectMake(x, 0, indW, h);
+        _indicatorLayer.frame = CGRectMake(clampedCenter - half, trackMidY - half, dotSize, dotSize);
     } else {
         _indicatorLayer.hidden = YES;
     }
@@ -158,7 +172,7 @@ const NSInteger kSDCompactSliderTag = 90212;
     [super layoutSubviews];
     CGFloat pad = 16.0;
     CGFloat w = fmax(0.0, self.bounds.size.width - pad * 2.0);
-    _trackView.frame = CGRectMake(pad, 16.0, w, 14.0);
+    _trackView.frame = CGRectMake(pad, 17.0, w, 12.0);
     CGFloat ly = 36.0, lh = 16.0;
     _leftLabel.frame = CGRectMake(pad, ly, 36.0, lh);
     _rightLabel.frame = CGRectMake(pad + w - 42.0, ly, 42.0, lh);
@@ -179,6 +193,11 @@ const NSInteger kSDCompactSliderTag = 90212;
     self.tag = kSDCompactSliderTag;
     self.backgroundColor = [UIColor clearColor];
 
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.hidden = YES;
+    [self addSubview:_iconView];
+
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
     _titleLabel.textColor = [UIColor labelColor];
@@ -198,6 +217,34 @@ const NSInteger kSDCompactSliderTag = 90212;
     return self;
 }
 
+- (void)applyIconName:(NSString *)symbolName accentColor:(UIColor *)accentColor
+{
+    UIColor *tint = accentColor ?: [UIColor systemBlueColor];
+    if (symbolName.length > 0) {
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightMedium];
+        UIImage *img = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+        _iconView.image = img;
+        _iconView.tintColor = tint;
+        _iconView.hidden = (img == nil);
+    } else {
+        _iconView.image = nil;
+        _iconView.hidden = YES;
+    }
+
+    _slider.minimumTrackTintColor = tint;
+    _valueButton.tintColor = tint;
+    if (accentColor) {
+        _valueButton.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            CGFloat alpha = (tc.userInterfaceStyle == UIUserInterfaceStyleDark) ? 0.18 : 0.12;
+            return [[accentColor resolvedColorWithTraitCollection:tc] colorWithAlphaComponent:alpha];
+        }];
+    } else {
+        _valueButton.backgroundColor = [UIColor secondarySystemFillColor];
+    }
+    [self setNeedsLayout];
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -207,7 +254,16 @@ const NSInteger kSDCompactSliderTag = 90212;
     CGSize fit = [_valueButton sizeThatFits:CGSizeMake(140.0, btnH)];
     CGFloat btnW = fmax(76.0, fmin(124.0, ceil(fit.width) + 18.0));
     _valueButton.frame = CGRectMake(w - pad - btnW, 8.0, btnW, btnH);
-    _titleLabel.frame = CGRectMake(pad, 8.0, fmax(0.0, w - pad * 2.0 - btnW - 8.0), btnH);
+
+    CGFloat titleX = pad;
+    if (!_iconView.hidden) {
+        CGFloat iconSize = 18.0;
+        _iconView.frame = CGRectMake(pad, 8.0 + (btnH - iconSize) * 0.5, iconSize, iconSize);
+        titleX = pad + iconSize + 7.0;
+    } else {
+        _iconView.frame = CGRectZero;
+    }
+    _titleLabel.frame = CGRectMake(titleX, 8.0, fmax(0.0, w - pad - btnW - 8.0 - titleX), btnH);
     _slider.frame = CGRectMake(pad, 36.0, fmax(0.0, w - pad * 2.0), 28.0);
 }
 
