@@ -12,5 +12,5 @@ void SDSyncResumeButtonRow(id controller, BOOL show, BOOL animated);
 void SDSyncLowPowerIntervalRow(id controller, BOOL show, BOOL animated);
 
 void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSString *ident);
-void SDSyncRadioGroupCheckedSpecifier(id controller, id checkedSpec);
-void SDUpdateVisibleRadioCheckmarks(id controller, UITableView *tv, NSString *checkedID);
+void SDSetRadioCellChecked(UITableViewCell *cell, BOOL checked);
+void SDSyncRadioSelection(id controller, UITableView *tv, NSString *checkedID);

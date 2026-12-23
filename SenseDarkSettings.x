@@ -155,8 +155,8 @@ static void H_schedViewWillAppear(id self, SEL _cmd, BOOL animated)
     }
 
     if (SDReadScheduleMode() == 3) {
-        SDSyncRadioGroupCheckedSpecifier(self, ours);
         EnsureSystemScheduleCollapsed(self);
+        SDSyncRadioSelection(self, nil, kSDOurSpecID);
         SDSetAmbientSpecifiersVisible(self, YES, NO);
     } else {
         SDSetAmbientSpecifiersVisible(self, NO, NO);
@@ -206,12 +206,17 @@ static UITableViewCell *H_cellForRow(id self, SEL _cmd, id tv, id ip)
     if (!SDIsRadioItemID(ident)) return cell;
 
     int mode = SDReadScheduleMode();
+    NSString *checkedID = nil;
     if (mode == 3) {
-        cell.accessoryType = [ident isEqualToString:kSDOurSpecID]
-            ? UITableViewCellAccessoryCheckmark
-            : UITableViewCellAccessoryNone;
+        checkedID = kSDOurSpecID;
+    } else {
+        id radioGroup = SpecForID(self, @"SCHEDULE_GROUP");
+        checkedID = SpecIdent(SpecProp(radioGroup, kSDRadioCheckedKey));
+    }
+    if (checkedID) {
+        SDSetRadioCellChecked(cell, [ident isEqualToString:checkedID]);
     } else if ([ident isEqualToString:kSDOurSpecID]) {
-        cell.accessoryType = UITableViewCellAccessoryNone;
+        SDSetRadioCellChecked(cell, NO);
     }
     return cell;
 }
@@ -247,8 +252,7 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
             }
         }
 
-        SDSyncRadioGroupCheckedSpecifier(self, sp);
-        SDUpdateVisibleRadioCheckmarks(self, (UITableView *)tv, kSDOurSpecID);
+        SDSyncRadioSelection(self, (UITableView *)tv, kSDOurSpecID);
         SDSetAmbientSpecifiersVisible(self, YES, YES);
         Ping("st-tap-ours");
         return;
@@ -259,18 +263,19 @@ static void H_didSelect(id self, SEL _cmd, id tv, id ip)
     BOOL wasAmbient = (SDReadScheduleMode() == 3);
 
     if (isSunset || isCustom) {
-        SDSetAmbientSpecifiersVisible(self, NO, YES);
+        // 先切换模式标记并收起环境光配置组，但不提前覆写 radioGroupCheckedSpecifier，
+        // 让 o_didSelect / PSListController 按原生单选路径完成状态切换，随后再统一兜底三行勾选态。
         SDWriteScheduleMode(isSunset ? 1 : 2);
         if (wasAmbient) {
-            SDSyncRadioGroupCheckedSpecifier(self, sp);
+            SDSetAmbientSpecifiersVisible(self, NO, YES);
         }
         PingFmt("st-tap-sys?id=%s", isSunset ? "sunset" : "custom");
     }
 
     ((void (*)(id, SEL, id, id))o_didSelect)(self, _cmd, tv, ip);
 
-    if ((isSunset || isCustom) && wasAmbient) {
-        SDUpdateVisibleRadioCheckmarks(self, (UITableView *)tv, ident);
+    if (isSunset || isCustom) {
+        SDSyncRadioSelection(self, (UITableView *)tv, ident);
     }
 }
 

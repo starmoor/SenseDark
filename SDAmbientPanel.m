@@ -691,26 +691,47 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
     }
 }
 
-void SDSyncRadioGroupCheckedSpecifier(id controller, id checkedSpec)
+void SDSetRadioCellChecked(UITableViewCell *cell, BOOL checked)
 {
-    id radioGroup = SpecForID(controller, @"SCHEDULE_GROUP");
-    if (radioGroup && checkedSpec) {
-        SpecSetProperty(radioGroup, checkedSpec, kSDRadioCheckedKey);
+    if (!cell) return;
+    // PSTableCell 内部维护 _checked 与 accessoryType；若只改 accessoryType 会导致
+    // 后续 PSListController 调用 setChecked:NO 时因 _checked==NO 早退而残留双勾。
+    if ([cell respondsToSelector:@selector(setChecked:)]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cell, @selector(setChecked:), checked);
+    }
+    UITableViewCellAccessoryType want = checked
+        ? UITableViewCellAccessoryCheckmark
+        : UITableViewCellAccessoryNone;
+    if (cell.accessoryType != want) {
+        cell.accessoryType = want;
     }
 }
 
-void SDUpdateVisibleRadioCheckmarks(id controller, UITableView *tv, NSString *checkedID)
+void SDSyncRadioSelection(id controller, UITableView *tv, NSString *checkedID)
 {
-    if (!tv) return;
+    if (!controller || !checkedID) return;
+    id radioGroup = SpecForID(controller, @"SCHEDULE_GROUP");
+    id checkedSpec = SpecForID(controller, checkedID);
+    if (radioGroup && checkedSpec) {
+        SpecSetProperty(radioGroup, checkedSpec, kSDRadioCheckedKey);
+    }
+
+    UITableView *table = tv;
+    if (!table && [controller respondsToSelector:@selector(table)]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(controller, @selector(table));
+        if ([candidate isKindOfClass:[UITableView class]]) {
+            table = (UITableView *)candidate;
+        }
+    }
+    if (!table) return;
+
     NSArray<NSString *> *ids = @[@"FROM_SUNSET_TO_SUNRISE", @"SCHEDULE", kSDOurSpecID];
     for (NSString *ident in ids) {
         id sp = SpecForID(controller, ident);
         NSIndexPath *ip = IndexPathForSpec(controller, sp);
         if (!ip) continue;
-        UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+        UITableViewCell *cell = [table cellForRowAtIndexPath:ip];
         if (!cell) continue;
-        cell.accessoryType = [ident isEqualToString:checkedID]
-            ? UITableViewCellAccessoryCheckmark
-            : UITableViewCellAccessoryNone;
+        SDSetRadioCellChecked(cell, [ident isEqualToString:checkedID]);
     }
 }
