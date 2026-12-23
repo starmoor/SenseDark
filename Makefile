@@ -25,6 +25,7 @@ include $(THEOS_MAKE_PATH)/bundle.mk
 # 双 scheme 各自独立包 ID + 名称后缀：flat 源里同一 ID 双架构条目会让 Zebra
 # 取错条目（Unsupported Architecture），分 ID 后客户端按架构静默过滤，单源共存
 before-package::
+	find "$(THEOS_STAGING_DIR)" -name ".DS_Store" -delete
 	find "$(THEOS_STAGING_DIR)" -type f \( -name "*.dylib" -o -name "SenseDarkPrefs" \) -exec ldid -S {} +
 	sed -e 's/^Package: com\.starmoor\.sensedark$$/Package: com.starmoor.sensedark.$(THEOS_PACKAGE_SCHEME)/' \
 	    -e 's/^Name: SenseDark$$/Name: SenseDark ($(THEOS_PACKAGE_SCHEME))/' \

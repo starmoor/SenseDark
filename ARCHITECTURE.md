@@ -35,7 +35,7 @@ SenseDark（光感深色）通过 SpringBoard 订阅环境光传感器（ALS）�
 | :--- | :--- | :--- | :--- |
 | `UISUserInterfaceStyleMode` | `-setModeValue:` | `%hook` | 区分自身切换与手动切换，非自身切浅/深时触发手动暂停 |
 | `UISUserInterfaceStyleMode` | `-setOverride:` | `MSHookMessageEx` | 原生自动模式下拦截系统定时清空 override；放行自身/控制中心切换并触发手动暂停 |
-| `CCUIAppearanceModule` | `-setSelected:` | `MSHookMessageEx`（懒加载） | 标记控制中心手动切换窗口；取消 override 无横幅时 80ms 后补发原生文案 |
+| `CCUIAppearanceModule` | `-setSelected:` | `MSHookMessageEx`（懒加载） | 标记控制中心手动切换窗口；取消 override 无横幅时 150ms 后补发原生文案 |
 | `CCUIStatusUpdate` | `+statusUpdateWithMessage:type:`（备选 `-message`） | `MSHookMessageEx`（懒加载） | 替换「7:00前保持打开 / 日出前保持打开」等定时提示为原生手动文案 |
 | `CSCoverSheetViewController` | `-setAuthenticated:` | `%hook` | 解锁时清除手动暂停与灭屏标记并恢复 ALS 采样 |
 
@@ -83,7 +83,7 @@ SenseDark（光感深色）通过 SpringBoard 订阅环境光传感器（ALS）�
 THEOS=~/theos-roothide make clean package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1
 
 # rootless
-THEOS=~/theos make clean package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+THEOS=~/theos-roothide make clean package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 ```
 
 `Makefile` 的 `before-package::` 会自动用本机 `ldid -S` 重签全部 `.dylib` 与 `SenseDarkPrefs`（规避 Theos 默认无效签名被 AMFI 拒载），并按 scheme 改写独立 `Package` ID（`com.starmoor.sensedark.roothide` / `.rootless`）以便单 apt 源共存。
