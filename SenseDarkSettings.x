@@ -104,8 +104,12 @@ static void H_showScheduleSpecs(id self, SEL _cmd, BOOL show, BOOL animated)
 
 static NSArray *H_schedSpecifiers(id self, SEL _cmd)
 {
+    Ivar iv = class_getInstanceVariable([self class], "_specifiers");
+    id prevSpecs = iv ? object_getIvar(self, iv) : nil;
+
     NSArray *r = ((NSArray *(*)(id, SEL))o_schedSpecifiers)(self, _cmd);
-    if (SDReadScheduleMode() == 3) {
+    BOOL rebuilt = (prevSpecs == nil) || (r != prevSpecs);
+    if (rebuilt && SDReadScheduleMode() == 3) {
         id ours = nil, radioGroup = nil;
         BOOL hasAmbient = NO;
         NSUInteger oursIdx = NSNotFound;
@@ -124,7 +128,8 @@ static NSArray *H_schedSpecifiers(id self, SEL _cmd)
         if (radioGroup && ours) {
             SpecSetProperty(radioGroup, ours, kSDRadioCheckedKey);
         }
-        // 系统在后台/外观变化后若重建了 _specifiers，直接把环境光配置组补回，防止退化为自定义时间段
+        // 仅在系统首次构建或重建 _specifiers 时补回环境光配置组，
+        // 避免点击切换模式期间静默改动已缓存的 _specifiers 绕过 UITableView 刷新
         if (!hasAmbient && oursIdx != NSNotFound && [r isKindOfClass:[NSMutableArray class]]) {
             NSArray *ambient = SDBuildAmbientSpecifiers();
             if (ambient.count) {
