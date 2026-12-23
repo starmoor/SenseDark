@@ -8,9 +8,13 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <mach/mach.h>
+#include <math.h>
 #include <notify.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +51,7 @@ static long long gPendingMode; // 0=无 1=浅 2=深
 static double gPendingSince;
 static NSString *gLastAction = @"boot";
 static time_t gLastActionAt;
+static double gBootMono;
 
 #if SD_DIAG
 static long long gLastPingLux = -1;
@@ -459,6 +464,39 @@ void SDAmbientOnScreenUnlocked(void)
 
 #pragma mark - 按需诊断快照（零常驻开销）
 
+static unsigned long long SDFileSizeAtPath(const char *path)
+{
+    struct stat st;
+    return (path && stat(path, &st) == 0) ? (unsigned long long)st.st_size : 0ULL;
+}
+
+static NSDictionary *SDCollectResourceMetrics(void)
+{
+    unsigned long long rssBytes = 0;
+    mach_task_basic_info_data_t ti;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&ti, &count) == KERN_SUCCESS) {
+        rssBytes = (unsigned long long)ti.resident_size;
+    }
+    long long cpuUserMs = 0, cpuSysMs = 0;
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        cpuUserMs = (long long)ru.ru_utime.tv_sec * 1000LL + (long long)(ru.ru_utime.tv_usec / 1000);
+        cpuSysMs = (long long)ru.ru_stime.tv_sec * 1000LL + (long long)(ru.ru_stime.tv_usec / 1000);
+    }
+    long long uptimeSec = gBootMono > 0 ? (long long)fmax(0.0, SDMonotonicNow() - gBootMono) : 0;
+    unsigned long long prefsBytes = SDFileSizeAtPath(SD_PREFS_PATH);
+    unsigned long long debugBytes = SDFileSizeAtPath("/var/mobile/Library/Preferences/" SD_DEBUG_DOMAIN ".plist");
+    return @{
+        @"uptimeSec":  @(uptimeSec),
+        @"rssBytes":   @(rssBytes),
+        @"cpuUserMs":  @(cpuUserMs),
+        @"cpuSysMs":   @(cpuSysMs),
+        @"prefsBytes": @(prefsBytes),
+        @"debugBytes": @(debugBytes),
+    };
+}
+
 void SDAmbientDumpSnapshotAsync(void)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -489,6 +527,7 @@ void SDAmbientDumpSnapshotAsync(void)
                 @"pendingMode":      @(gPendingMode),
                 @"lastAction":       gLastAction ?: @"",
                 @"lastActionAt":     @((long long)gLastActionAt),
+                @"resources":        SDCollectResourceMetrics(),
             };
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
                 CFPreferencesSetValue(CFSTR(SD_DEBUG_SNAPSHOT_KEY),
@@ -565,6 +604,7 @@ static void DiagDumpNote(CFNotificationCenterRef c, void *o, CFStringRef n,
 
 void SDAmbientEngineBoot(void)
 {
+    gBootMono = SDMonotonicNow();
     LoadPrefsEarly();
     gLowPowerMode = [NSProcessInfo processInfo].isLowPowerModeEnabled;
     gLastActionAt = time(NULL);
