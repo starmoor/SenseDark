@@ -46,7 +46,7 @@ static void UCWriteState(NSDictionary *kv)
 {
     CFStringRef domain = CFSTR(SD_PREFS_DOMAIN);
     for (NSString *k in kv) {
-        CFPreferencesSetValue((CFStringRef)k, (__bridge CFPropertyListRef)kv[k],
+        CFPreferencesSetValue((__bridge CFStringRef)k, (__bridge CFPropertyListRef)kv[k],
                               domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     }
     CFPreferencesAppSynchronize(domain);

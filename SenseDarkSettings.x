@@ -469,12 +469,14 @@ static void H_vcViewDidAppear(id self, SEL _cmd, BOOL animated)
                 [bp rangeOfString:@"Brightness"].location == NSNotFound) {
                 return;
             }
-            HookScheduleController();
-            HookDisplayController();
-            if (o_loadSpecs && o_schedStr && bundleObs) {
-                [[NSNotificationCenter defaultCenter] removeObserver:bundleObs];
-                bundleObs = nil;
-            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                HookScheduleController();
+                HookDisplayController();
+                if (o_loadSpecs && o_schedStr && bundleObs) {
+                    [[NSNotificationCenter defaultCenter] removeObserver:bundleObs];
+                    bundleObs = nil;
+                }
+            });
         }];
     }
 }

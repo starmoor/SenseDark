@@ -637,6 +637,7 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
                       preferredStyle:UIAlertControllerStyleAlert];
         [ask addAction:[UIAlertAction actionWithTitle:SDLoc(@"取消", @"Cancel", @"Отмена")
                                                 style:UIAlertActionStyleCancel handler:nil]];
+        __weak id weakCtrl = controller;
         [ask addAction:[UIAlertAction actionWithTitle:SDLoc(@"恢复", @"Restore", @"Сбросить")
                                                 style:UIAlertActionStyleDestructive
                                               handler:^(__unused UIAlertAction *action) {
@@ -650,7 +651,8 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
                 @SDKEY_LP_INTERVAL: @(SDDEF_LP_INTERVAL),
             });
             SDPostPrefsChanged();
-            SDRebuildAmbientPanelForLanguageChange(controller);
+            id strongCtrl = weakCtrl;
+            if (strongCtrl) SDRebuildAmbientPanelForLanguageChange(strongCtrl);
         }]];
         [vc presentViewController:ask animated:YES completion:nil];
         return;
@@ -663,6 +665,7 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
                              message:nil
                       preferredStyle:UIAlertControllerStyleActionSheet];
 
+        __weak id weakCtrl = controller;
         int policies[3] = { SDLP_KEEP, SDLP_SLOW, SDLP_PAUSE };
         for (int i = 0; i < 3; i++) {
             int p = policies[i];
@@ -674,9 +677,12 @@ void SDHandleAmbientRowTap(id controller, UITableView *tv, NSIndexPath *ip, NSSt
                 if (cur == p) return;
                 SDWritePrefNumber(@SDKEY_LP_POLICY, @(p));
                 SDPostPrefsChanged();
-                SDRefreshDetailTextForSpecID(controller, kSDSpecIDLPPolicy, SDLowPowerPolicyTitle(p));
-                SDSyncLowPowerIntervalRow(controller, p == SDLP_SLOW, YES);
-                SDRefreshLiveStatusCellsOnMain();
+                id strongCtrl = weakCtrl;
+                if (strongCtrl) {
+                    SDRefreshDetailTextForSpecID(strongCtrl, kSDSpecIDLPPolicy, SDLowPowerPolicyTitle(p));
+                    SDSyncLowPowerIntervalRow(strongCtrl, p == SDLP_SLOW, YES);
+                    SDRefreshLiveStatusCellsOnMain();
+                }
             }]];
         }
         [sheet addAction:[UIAlertAction actionWithTitle:SDLoc(@"取消", @"Cancel", @"Отмена")

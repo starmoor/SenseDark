@@ -55,8 +55,11 @@ static void H_ccSetSelected(id self, SEL _cmd, BOOL selected)
 {
     double toggleAt = SDMonotonicNow();
     SDCCBeginManualToggle(selected, toggleAt);
-    ((void (*)(id, SEL, BOOL))o_ccSetSelected)(self, _cmd, selected);
-    SDCCEndManualToggle();
+    @try {
+        ((void (*)(id, SEL, BOOL))o_ccSetSelected)(self, _cmd, selected);
+    } @finally {
+        SDCCEndManualToggle();
+    }
     SDCCScheduleFallbackBannerIfNeeded(self, selected, toggleAt);
 }
 
