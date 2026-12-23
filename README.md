@@ -4,16 +4,14 @@
 
 大白天钻进地下车库或电影院，屏幕亮得刺眼；关灯躺下时还没到日落定时，又得手动切深色？
 
-**SenseDark** 直接读取手机的环境光传感器，按实际光照自动切换 iOS 浅色与深色外观——亮处变浅、暗处变深，不再受限于「日落到日出」或固定时间表。
+**SenseDark** 直接读取手机的环境光传感器，按实际光照自动切换 iOS 浅色与深色外观。
 
 ### 主要功能
 
 - **融入原生设置**：在 **设置 → 显示与亮度 → 自动 → 选项** 中新增第三项「根据环境光」，选中即可原地展开全部调节项与实时照度读数；系统自带的「自动」开关与控制中心深色按钮继续正常工作。
 - **防闪烁与防误触**：浅色、深色双阈值之间留有缓冲区间，配合切换延迟，经过树荫或随手遮到传感器不会来回闪切。
-- **省电机制**：锁屏或息屏时停止采样，解锁恢复；支持单独设置低电量模式下的采样策略。
+- **省电机制**：锁屏或息屏时停止采样，解锁恢复；联动系统低电量模式，同时支持单独设置低电量模式下的采样策略。
 - **不与手动操作打架**：从控制中心或设置手动切换外观后自动暂停接管，直到下次解锁或手动点恢复。
-
-安装后也可从 **设置 → SenseDark** 快速跳转到显示设置或切换界面语言。
 
 ### 兼容与安装
 
@@ -23,7 +21,7 @@
 
 ### 致谢
 
-传感器订阅与外观切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3）；原生选项页集成、防抖、低电量策略、多语言与 roothide 适配均为独立实现。
+传感器订阅与外观切换思路参考 [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut)（GPLv3）。
 
 ---
 
@@ -35,16 +33,14 @@
 
 Walk into a dim room at noon and get blinded by Light Mode, or lie in bed before sunset waiting for the schedule to kick in?
 
-**SenseDark** uses your iPhone's ambient light sensor to switch iOS Light and Dark appearance based on real lighting—Light in bright rooms, Dark in dim ones, instead of relying on sunset or fixed clocks.
+**SenseDark** reads your iPhone's ambient light sensor to automatically switch iOS Light and Dark appearance based on real lighting.
 
 ### Highlights
 
 - **Native Settings Integration**: Adds **Ambient Light** as a third choice inside **Settings → Display & Brightness → Automatic → Options**, expanding controls and live lux readout in place while keeping the stock *Automatic* switch and Control Center toggle working normally.
 - **No Flickering**: Separate light and dark thresholds with a buffer zone and switch delay prevent rapid flipping near boundary light or brief shadows.
-- **Battery Friendly**: Stops polling while locked or screen-off, resumes on unlock, and offers configurable Low Power Mode behavior.
+- **Battery Friendly**: Stops polling while locked or screen-off, resumes on unlock, and integrates with iOS Low Power Mode with configurable sampling policies.
 - **Respects Manual Toggles**: Switching Light or Dark yourself pauses SenseDark until the next unlock or until you tap Resume.
-
-A compact **Settings → SenseDark** pane also offers a shortcut to Display & Brightness and an in-app language picker.
 
 ### Compatibility & Install
 
@@ -54,7 +50,7 @@ A compact **Settings → SenseDark** pane also offers a shortcut to Display & Br
 
 ### Credits
 
-Sensor subscription and appearance switching inspired by [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut) (GPLv3); native Options integration, debounce, Low Power Mode handling, localization, and roothide support are written from scratch.
+Sensor subscription and appearance switching inspired by [skittyblock/LightsOut](https://github.com/skittyblock/LightsOut) (GPLv3).
 
 ---
 
