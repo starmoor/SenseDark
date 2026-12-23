@@ -53,6 +53,15 @@ static NSString *gLastAction = @"boot";
 static time_t gLastActionAt;
 static double gBootMono;
 
+// 轻量内存计数（零 I/O，仅按需快照时导出）
+static uint64_t gMetricALSCallbacks;
+static uint64_t gMetricALSThrottled;
+static uint64_t gMetricALSWhileScreenOff;
+static uint64_t gMetricSwitchToDark;
+static uint64_t gMetricSwitchToLight;
+static uint64_t gMetricSensorStarts;
+static uint64_t gMetricSensorStops;
+
 #if SD_DIAG
 static long long gLastPingLux = -1;
 static int gLuxEventCount;
@@ -127,6 +136,7 @@ static void ReconcileSensor(void);
 
 static void SensorStop(void)
 {
+    if (SDALSIsRunning()) gMetricSensorStops++;
     SDALSStop();
     gRunningInterval = 0;
     gLastALSEventAt = 0;
@@ -151,6 +161,7 @@ static void SensorStart(void)
 {
     int iv = EffectiveIntervalSec();
     if (SDALSStart((uint32_t)iv * 1000000u, ALSEventCallback)) {
+        gMetricSensorStarts++;
         gRunningInterval = iv;
         gALSRetryCount = 0;
         gLastALSEventAt = 0;
@@ -322,6 +333,8 @@ static BOOL SetStyle(long long mode)
             } @finally {
                 gSwitchingDepth--;
             }
+            if (mode == 1) gMetricSwitchToLight++;
+            else if (mode == 2) gMetricSwitchToDark++;
             RecordAction([NSString stringWithFormat:@"switch-ov:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
             PingFmt("sd-set-ov?s=%lld&cm=%lld", mode, curMode);
             return YES;
@@ -336,6 +349,8 @@ static BOOL SetStyle(long long mode)
         } @finally {
             gSwitchingDepth--;
         }
+        if (mode == 1) gMetricSwitchToLight++;
+        else if (mode == 2) gMetricSwitchToDark++;
         RecordAction([NSString stringWithFormat:@"switch-mv:%s(lux=%lld)", mode == 1 ? "light" : "dark", gLastLux]);
         PingFmt("sd-set-mv?s=%lld&cm=%lld", mode, curMode);
         return YES;
@@ -376,9 +391,14 @@ static void ALSEventCallback(void *target, void *refcon, void *queue, void *even
 {
     long long lux;
     if (!SDALSEventLux(event, &lux)) return;
+    gMetricALSCallbacks++;
+    if (gScreenOff) gMetricALSWhileScreenOff++;
     // 软件节流兜底：防止部分驱动忽略 ReportInterval 以高频事件轰炸 SpringBoard 主线程
     double now = SDMonotonicNow();
-    if (gLastALSEventAt > 0 && now - gLastALSEventAt < 0.25) return;
+    if (gLastALSEventAt > 0 && now - gLastALSEventAt < 0.25) {
+        gMetricALSThrottled++;
+        return;
+    }
     gLastALSEventAt = now;
 
     gLastLux = lux;
@@ -501,6 +521,18 @@ void SDAmbientDumpSnapshotAsync(void)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            double uptimeSec = gBootMono > 0 ? fmax(0.0, SDMonotonicNow() - gBootMono) : 0.0;
+            double avgCbPerMin = uptimeSec > 0.0 ? round(((double)gMetricALSCallbacks / uptimeSec) * 6000.0) / 100.0 : 0.0;
+            NSDictionary *metrics = @{
+                @"alsCallbacks":      @(gMetricALSCallbacks),
+                @"alsThrottled":      @(gMetricALSThrottled),
+                @"alsWhileScreenOff": @(gMetricALSWhileScreenOff),
+                @"avgCallbacksPerMin":@(avgCbPerMin),
+                @"switchToDark":      @(gMetricSwitchToDark),
+                @"switchToLight":     @(gMetricSwitchToLight),
+                @"sensorStarts":      @(gMetricSensorStarts),
+                @"sensorStops":       @(gMetricSensorStops),
+            };
             NSDictionary *snap = @{
                 @"version":          @SD_VERSION,
                 @"pid":              @(getpid()),
@@ -527,6 +559,7 @@ void SDAmbientDumpSnapshotAsync(void)
                 @"pendingMode":      @(gPendingMode),
                 @"lastAction":       gLastAction ?: @"",
                 @"lastActionAt":     @((long long)gLastActionAt),
+                @"metrics":          metrics,
                 @"resources":        SDCollectResourceMetrics(),
             };
             dispatch_async(dispatch_get_global_queue(0, 0), ^{

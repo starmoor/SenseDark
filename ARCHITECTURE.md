@@ -71,7 +71,7 @@ SenseDark（光感深色）通过 SpringBoard 订阅环境光传感器（ALS）�
   - `com.starmoor.sensedark.resume`（Preferences → SB）：点击「立即恢复」后解除手动暂停并重启采样。
   - `com.starmoor.sensedark.lux`（SB → Preferences，`notify_set_state`）：存放 `lux + 1`（`0` 表示尚未上报），Settings 侧每秒轮询，**严禁在 Settings 进程另开 ALS HID 客户端**。
   - `com.starmoor.sensedark.state`（SB → Preferences，`notify_set_state`）：3-bit 位掩码（`bit0` 手动暂停、`bit1` 低电量暂停、`bit2` 低电量降频）。
-  - `com.starmoor.sensedark.diag.dump`（CLI/AI → SB）：按需触发 SB 将当前完整状态机快照与资源占用（`resources`：运行时长、RSS、CPU 时间、偏好文件体积）异步写入 `com.starmoor.sensedark.debug` 的 `~snapshot` 键（平时零开销）。
+  - `com.starmoor.sensedark.diag.dump`（CLI/AI → SB）：按需触发 SB 将当前完整状态机快照、触发与切换计数（`metrics`：ALS 回调/节流/灭屏回调数、平均每分钟回调率、切深/切浅次数、传感器启停次数）与资源占用（`resources`：运行时长、RSS、CPU 时间、偏好文件体积）异步写入 `com.starmoor.sensedark.debug` 的 `~snapshot` 键（平时零 I/O）。
   - 监听系统 Darwin 通知 `com.apple.iokit.hid.displayStatus`：灭屏即停采样，解锁（`CSCoverSheetViewController -setAuthenticated:`）恢复。
 
 ## 4. 构建、部署与真机诊断
