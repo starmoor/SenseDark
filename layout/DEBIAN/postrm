@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -f /var/mobile/Library/Preferences/com.starmoor.sensedark.debug.plist \
+          /rootfs/var/mobile/Library/Preferences/com.starmoor.sensedark.debug.plist \
+          /tmp/sensedark*.log /tmp/sensedark*.json 2>/dev/null || true
+    if command -v sbreload >/dev/null 2>&1; then
+        sbreload >/dev/null 2>&1 || true
+    fi
+fi
+
+if [ "$1" = "purge" ]; then
+    rm -f /var/mobile/Library/Preferences/com.starmoor.sensedark.plist \
+          /rootfs/var/mobile/Library/Preferences/com.starmoor.sensedark.plist 2>/dev/null || true
+fi
+
+exit 0

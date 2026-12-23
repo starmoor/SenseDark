@@ -60,9 +60,9 @@
                 specCls, @selector(groupSpecifierWithID:name:),
                 @"SD_GUIDE_GRP", SDLoc(@"使用指引", @"Guide", @"Руководство"));
             SpecSetProperty(guideGrp, SDLoc(
-                @"光感深色（SenseDark）已集成至系统原生外观设置中。\n\n请前往「设置 → 显示与亮度」，打开「自动」开关后点进「选项」，选择「根据环境光」，即可在下方直接调整浅色/深色阈值、切换延迟、采样间隔、低电量策略及手动切换暂停等全部参数。",
-                @"SenseDark is integrated into the native Appearance settings.\n\nGo to Settings → Display & Brightness, enable Automatic, tap Options, and select Ambient Light to configure light/dark thresholds, switch delay, sampling interval, Low Power Mode policy, and manual override.",
-                @"SenseDark интегрирован в системные настройки оформления.\n\nПерейдите в «Настройки» → «Экран и яркость», включите «Автоматически», откройте «Параметры» и выберите «По освещенности», чтобы настроить пороги, задержку, интервал, режим энергосбережения и паузу при ручной смене."),
+                @"已集成至「设置 → 显示与亮度 → 自动 → 选项 → 根据环境光」。",
+                @"Configured in Settings → Display & Brightness → Automatic → Options → Ambient Light.",
+                @"Настройка: Настройки → Экран и яркость → Автоматически → Параметры → По освещенности."),
                 @"footerText");
             if (guideGrp) [arr addObject:guideGrp];
 
